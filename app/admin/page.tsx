@@ -172,7 +172,8 @@ function AdminDashboard() {
           tipo_precio_mayorista: p.tipoPrecioMayorista,
           precio_pieza_mayorista: p.precioPiezaMayorista,
           fotos: p.fotos,
-          variantes: p.variantes
+          variantes: p.variantes,
+          liquidacion: p.liquidacion || null
         }]);
       }
     }
@@ -507,11 +508,60 @@ function AdminDashboard() {
   const [categoriaSinEscanear, setCategoriaSinEscanear] = useState('Todas');
   const inputEscaneoRef = useRef<HTMLInputElement | null>(null);
 
+  // ESTADOS PARA LIQUIDACIÓN & OFERTAS (SEPARADO MAYORISTAS Y PÚBLICO, SIN MOVER DE CATEGORÍA)
+  type ConfigLiquidacionProducto = {
+    activo: boolean;
+    bannerTexto: string;
+    mayoristaActivo: boolean;
+    mayoristaTipo: 'gramo' | 'pieza' | 'porcentaje';
+    mayoristaValor: number;
+    publicoActivo: boolean;
+    publicoTipo: 'precio' | 'porcentaje';
+    publicoValor: number;
+  };
+
+  const liquidacionPorDefecto: ConfigLiquidacionProducto = {
+    activo: true,
+    bannerTexto: 'Liquidación',
+    mayoristaActivo: true,
+    mayoristaTipo: 'gramo',
+    mayoristaValor: 30,
+    publicoActivo: false,
+    publicoTipo: 'porcentaje',
+    publicoValor: 15
+  };
+
+  const [codigoEscaneoLiq, setCodigoEscaneoLiq] = useState('');
+  const [productoLiqSeleccionadoId, setProductoLiqSeleccionadoId] = useState<number | null>(null);
+  const [canalEdicionLiq, setCanalEdicionLiq] = useState<'mayoristas' | 'publico'>('mayoristas');
+  const [filtroCanalLiq, setFiltroCanalLiq] = useState<'Todos' | 'Mayoristas' | 'Público'>('Todos');
+  const [mensajeLiquidacion, setMensajeLiquidacion] = useState<{ tipo: 'ok' | 'err'; texto: string } | null>(null);
+  const [guardandoLiquidacion, setGuardandoLiquidacion] = useState(false);
+  const [loteLiquidacionIds, setLoteLiquidacionIds] = useState<number[]>(() => {
+    if (typeof window !== 'undefined') {
+      const guardados = localStorage.getItem('ag47_liquidacion_lote_ids');
+      if (guardados) {
+        try {
+          const parsed = JSON.parse(guardados);
+          if (Array.isArray(parsed)) return parsed;
+        } catch (e) {}
+      }
+    }
+    return [];
+  });
+  const inputEscaneoLiqRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       localStorage.setItem('ag47_verificacion_pendiente_guardar', JSON.stringify(pendienteGuardar));
     }
   }, [pendienteGuardar]);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('ag47_liquidacion_lote_ids', JSON.stringify(loteLiquidacionIds));
+    }
+  }, [loteLiquidacionIds]);
 
   useEffect(() => {
     const cargarProductosSupabase = async () => {
@@ -529,7 +579,8 @@ function AdminDashboard() {
           tipoPrecioMayorista: p.tipo_precio_mayorista || 'gramo',
           precioPiezaMayorista: Number(p.precio_pieza_mayorista || 0),
           fotos: p.fotos || [],
-          variantes: p.variantes || []
+          variantes: p.variantes || [],
+          liquidacion: p.liquidacion || null
         }));
         setProductos(mapeados);
         localStorage.setItem('ag47_inventario_admin', JSON.stringify(mapeados));
@@ -547,7 +598,180 @@ function AdminDashboard() {
     if (seccion === 'verificacion') {
       setTimeout(() => inputEscaneoRef.current?.focus(), 50);
     }
+    if (seccion === 'liquidacion') {
+      setTimeout(() => inputEscaneoLiqRef.current?.focus(), 50);
+    }
   }, [seccion]);
+
+  const buscarCoincidenciaProducto = (codigoRaw?: string) => {
+    const q = (codigoRaw ?? '').trim().toLowerCase();
+    if (!q) return null;
+
+    let coincidenciaDisponible: { prod: any; varIdx: number } | null = null;
+    let coincidenciaCualquiera: { prod: any; varIdx: number } | null = null;
+
+    for (let i = 0; i < productos.length; i++) {
+      const p = productos[i];
+      if (!p) continue;
+      if (Array.isArray(p.variantes)) {
+        for (let vIdx = 0; vIdx < p.variantes.length; vIdx++) {
+          const v = p.variantes[vIdx];
+          if (!v) continue;
+          const matchVar =
+            (v.barcode && String(v.barcode).trim().toLowerCase() === q) ||
+            (v.sku && String(v.sku).trim().toLowerCase() === q);
+          if (matchVar) {
+            if (!coincidenciaCualquiera) coincidenciaCualquiera = { prod: p, varIdx: vIdx };
+            if (!coincidenciaDisponible && Number(v.stock || 0) > 0) {
+              coincidenciaDisponible = { prod: p, varIdx: vIdx };
+            }
+          }
+        }
+      }
+
+      const matchProd =
+        (p.barcode && String(p.barcode).trim().toLowerCase() === q) ||
+        (p.sku && String(p.sku).trim().toLowerCase() === q) ||
+        (p.nombre && String(p.nombre).trim().toLowerCase() === q);
+
+      if (matchProd) {
+        const elegida = elegirVarianteConPrioridad(p.variantes, 0);
+        if (!coincidenciaCualquiera) coincidenciaCualquiera = { prod: p, varIdx: elegida.idx };
+        if (!coincidenciaDisponible && obtenerStockTotalProducto(p) > 0) {
+          coincidenciaDisponible = { prod: p, varIdx: elegida.idx };
+        }
+      }
+    }
+
+    return coincidenciaDisponible || coincidenciaCualquiera;
+  };
+
+  const agregarALiquidacionPorEscaneo = (codigoRaw?: string) => {
+    const textoOriginal = codigoRaw !== undefined ? codigoRaw : codigoEscaneoLiq;
+    const q = textoOriginal.trim().toLowerCase();
+    if (!q) return;
+
+    const elegidaFinal = buscarCoincidenciaProducto(textoOriginal);
+    if (!elegidaFinal) {
+      setMensajeLiquidacion({ tipo: 'err', texto: `No se encontró ninguna joya con el código "${textoOriginal}".` });
+      setCodigoEscaneoLiq('');
+      inputEscaneoLiqRef.current?.focus();
+      return;
+    }
+
+    const prod = elegidaFinal.prod;
+    const liqActual: ConfigLiquidacionProducto = {
+      ...liquidacionPorDefecto,
+      ...(prod.liquidacion || {}),
+      activo: true,
+      bannerTexto: prod.liquidacion?.bannerTexto || (canalEdicionLiq === 'mayoristas' ? 'Liquidación' : 'Oferta')
+    };
+
+    const listaActualizada = productos.map((item: any) =>
+      item.id === prod.id ? { ...item, liquidacion: liqActual } : item
+    );
+    setProductos(listaActualizada);
+    localStorage.setItem('ag47_inventario_admin', JSON.stringify(listaActualizada));
+
+    setLoteLiquidacionIds((prev) => (prev.includes(prod.id) ? prev : [prod.id, ...prev]));
+    setProductoLiqSeleccionadoId(prod.id);
+    setMensajeLiquidacion({
+      tipo: 'ok',
+      texto: `Añadida a Liquidación (${prod.categoria} intacta): ${prod.nombre}`
+    });
+    setCodigoEscaneoLiq('');
+    inputEscaneoLiqRef.current?.focus();
+  };
+
+  const actualizarLiquidacionProducto = (prodId: number, patch: Partial<ConfigLiquidacionProducto>) => {
+    const listaActualizada = productos.map((item: any) => {
+      if (item.id !== prodId) return item;
+      const base: ConfigLiquidacionProducto = {
+        ...liquidacionPorDefecto,
+        ...(item.liquidacion || {})
+      };
+      const siguiente: ConfigLiquidacionProducto = { ...base, ...patch };
+      siguiente.activo = Boolean(siguiente.mayoristaActivo || siguiente.publicoActivo);
+      return { ...item, liquidacion: siguiente };
+    });
+
+    setProductos(listaActualizada);
+    localStorage.setItem('ag47_inventario_admin', JSON.stringify(listaActualizada));
+  };
+
+  const quitarDeLiquidacion = (prodId: number) => {
+    const listaActualizada = productos.map((item: any) => {
+      if (item.id !== prodId) return item;
+      return {
+        ...item,
+        liquidacion: {
+          ...liquidacionPorDefecto,
+          ...(item.liquidacion || {}),
+          activo: false,
+          mayoristaActivo: false,
+          publicoActivo: false
+        }
+      };
+    });
+
+    setProductos(listaActualizada);
+    localStorage.setItem('ag47_inventario_admin', JSON.stringify(listaActualizada));
+    setLoteLiquidacionIds((prev) => prev.filter((id) => id !== prodId));
+    if (productoLiqSeleccionadoId === prodId) {
+      setProductoLiqSeleccionadoId(null);
+    }
+    setMensajeLiquidacion({ tipo: 'ok', texto: 'Pieza retirada de liquidación; conserva su categoría y precio normal.' });
+  };
+
+  const guardarLiquidacionesEnSupabase = async () => {
+    const piezasEnLiquidacion = productos.filter((p: any) =>
+      Boolean(p?.liquidacion?.activo && (p?.liquidacion?.mayoristaActivo || p?.liquidacion?.publicoActivo))
+    );
+    const idsLote = Array.from(new Set([...loteLiquidacionIds, ...piezasEnLiquidacion.map((p: any) => p.id)]));
+    const objetivos = productos.filter((p: any) => idsLote.includes(p.id));
+    if (objetivos.length === 0) return;
+
+    setGuardandoLiquidacion(true);
+    try {
+      const payloads = objetivos.map((p: any) => ({
+        id: p.id,
+        sku: p.sku,
+        barcode: p.barcode || '',
+        nombre: p.nombre,
+        categoria: p.categoria,
+        color: p.color || '',
+        bano: p.bano || 'Sin baño',
+        precio_minorista: Number(p.precioMinorista || 0),
+        tipo_precio_mayorista: p.tipoPrecioMayorista || 'gramo',
+        precio_pieza_mayorista: Number(p.precioPiezaMayorista || 0),
+        fotos: p.fotos || [],
+        variantes: p.variantes || [],
+        liquidacion: p.liquidacion || null
+      }));
+
+      const { error } = await supabase.from('productos').upsert(payloads);
+      setGuardandoLiquidacion(false);
+
+      if (error) {
+        setMensajeLiquidacion({
+          tipo: 'err',
+          texto: 'Error al guardar liquidación en Supabase (guardado local intacto): ' + error.message
+        });
+        return;
+      }
+
+      setMensajeLiquidacion({
+        tipo: 'ok',
+        texto: `¡Liquidación guardada en Supabase para ${objetivos.length} pieza(s) sin alterar sus categorías!`
+      });
+    } catch (err: any) {
+      setGuardandoLiquidacion(false);
+      setMensajeLiquidacion({
+        tipo: 'err',
+        texto: 'Error al guardar liquidación: ' + (err?.message || 'Error desconocido')
+      });
+    }
+  };
 
   const registrarEnPendienteYSesion = (
     prodId: number,
@@ -632,7 +856,8 @@ function AdminDashboard() {
         tipo_precio_mayorista: prodActualizado.tipoPrecioMayorista || 'gramo',
         precio_pieza_mayorista: Number(prodActualizado.precioPiezaMayorista || 0),
         fotos: prodActualizado.fotos || [],
-        variantes: prodActualizado.variantes || []
+        variantes: prodActualizado.variantes || [],
+        liquidacion: prodActualizado.liquidacion || null
       }));
 
       const { error } = await supabase.from('productos').upsert(payloads);
@@ -684,43 +909,7 @@ function AdminDashboard() {
       const q = (codigoRaw !== undefined ? codigoRaw : codigoEscaneo).trim().toLowerCase();
       if (!q) return;
 
-      let coincidenciaDisponible: { prod: any; varIdx: number } | null = null;
-      let coincidenciaCualquiera: { prod: any; varIdx: number } | null = null;
-
-      for (let i = 0; i < productos.length; i++) {
-        const p = productos[i];
-        if (!p) continue;
-        if (Array.isArray(p.variantes)) {
-          for (let vIdx = 0; vIdx < p.variantes.length; vIdx++) {
-            const v = p.variantes[vIdx];
-            if (!v) continue;
-            const matchVar =
-              (v.barcode && String(v.barcode).trim().toLowerCase() === q) ||
-              (v.sku && String(v.sku).trim().toLowerCase() === q);
-            if (matchVar) {
-              if (!coincidenciaCualquiera) coincidenciaCualquiera = { prod: p, varIdx: vIdx };
-              if (!coincidenciaDisponible && Number(v.stock || 0) > 0) {
-                coincidenciaDisponible = { prod: p, varIdx: vIdx };
-              }
-            }
-          }
-        }
-
-        const matchProd =
-          (p.barcode && String(p.barcode).trim().toLowerCase() === q) ||
-          (p.sku && String(p.sku).trim().toLowerCase() === q) ||
-          (p.nombre && String(p.nombre).trim().toLowerCase() === q);
-
-        if (matchProd) {
-          const elegida = elegirVarianteConPrioridad(p.variantes, 0);
-          if (!coincidenciaCualquiera) coincidenciaCualquiera = { prod: p, varIdx: elegida.idx };
-          if (!coincidenciaDisponible && obtenerStockTotalProducto(p) > 0) {
-            coincidenciaDisponible = { prod: p, varIdx: elegida.idx };
-          }
-        }
-      }
-
-      const elegidaFinal = coincidenciaDisponible || coincidenciaCualquiera;
+      const elegidaFinal = buscarCoincidenciaProducto(codigoRaw ?? codigoEscaneo);
 
       if (!elegidaFinal) {
         setMensajeEscaneo({ tipo: 'err', texto: `No se encontró ninguna joya con el código "${codigoRaw ?? codigoEscaneo}".` });
@@ -1276,6 +1465,9 @@ function AdminDashboard() {
     }
 
     const productoIdFinal = editandoProductoId !== null ? editandoProductoId : Date.now();
+    const productoPrevio = editandoProductoId !== null ? productos.find((p: any) => p.id === editandoProductoId) : null;
+    const liquidacionConservada = productoPrevio?.liquidacion || null;
+
     const productoObj = { 
       id: productoIdFinal,
       sku: nuevoProd.sku,
@@ -1288,7 +1480,8 @@ function AdminDashboard() {
       tipo_precio_mayorista: nuevoProd.tipoPrecioMayorista,
       precio_pieza_mayorista: nuevoProd.tipoPrecioMayorista === 'pieza' ? Number(nuevoProd.precioPiezaMayorista) : 0,
       fotos: nuevoProd.fotos,
-      variantes: nuevoProd.variantes
+      variantes: nuevoProd.variantes,
+      liquidacion: liquidacionConservada
     };
 
     const { error } = await supabase.from('productos').upsert([productoObj]);
@@ -1310,7 +1503,8 @@ function AdminDashboard() {
       tipoPrecioMayorista: productoObj.tipo_precio_mayorista,
       precioPiezaMayorista: productoObj.precio_pieza_mayorista,
       fotos: productoObj.fotos,
-      variantes: productoObj.variantes
+      variantes: productoObj.variantes,
+      liquidacion: productoObj.liquidacion
     };
 
     if (editandoProductoId !== null) {
@@ -1431,6 +1625,20 @@ function AdminDashboard() {
     ? obtenerStockPendienteActual(productoVerificadoActual.id, varianteEscaneadaIdx, productoVerificadoActual)
     : 0;
 
+  const piezasEnLiquidacion = productos.filter((p: any) => {
+    const liq = p?.liquidacion;
+    if (!liq || !liq.activo) return false;
+    if (filtroCanalLiq === 'Mayoristas') return Boolean(liq.mayoristaActivo);
+    if (filtroCanalLiq === 'Público') return Boolean(liq.publicoActivo);
+    return Boolean(liq.mayoristaActivo || liq.publicoActivo);
+  });
+
+  const productoLiqActual = productos.find((p: any) => p.id === productoLiqSeleccionadoId) || piezasEnLiquidacion[0] || null;
+  const configLiqActual: ConfigLiquidacionProducto = {
+    ...liquidacionPorDefecto,
+    ...(productoLiqActual?.liquidacion || {})
+  };
+
   return (
     <div className="flex h-screen bg-slate-950 text-slate-100 font-sans overflow-hidden">
       
@@ -1454,6 +1662,11 @@ function AdminDashboard() {
             <button onClick={() => setSeccion('promociones')} className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded transition ${seccion === 'promociones' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-400 hover:bg-slate-800'}`}>
               <span>🏷️</span>
               <span>Promociones & Cupones</span>
+            </button>
+
+            <button onClick={() => setSeccion('liquidacion')} className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded transition ${seccion === 'liquidacion' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-400 hover:bg-slate-800'}`}>
+              <span>🔥</span>
+              <span>Liquidación & Ofertas</span>
             </button>
 
             <button onClick={() => setSeccion('mayoristas')} className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded transition ${seccion === 'mayoristas' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-400 hover:bg-slate-800'}`}>
@@ -1713,6 +1926,345 @@ function AdminDashboard() {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        )}
+
+        {/* LIQUIDACIÓN & OFERTAS (SEPARADO MAYORISTAS Y PÚBLICO) */}
+        {seccion === 'liquidacion' && (
+          <div className="space-y-6 max-w-5xl text-xs">
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
+              <div>
+                <h2 className="text-xl font-bold font-serif text-amber-400">Liquidación & Ofertas (Mayoristas y Público)</h2>
+                <p className="text-slate-400">Escanea piezas sin moverlas de su categoría original; asigna precios especiales separados para Mayoristas y Público y muestra el banner de Liquidación/Oferta.</p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={guardandoLiquidacion}
+                  onClick={guardarLiquidacionesEnSupabase}
+                  className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black px-4 py-2.5 rounded-lg text-xs uppercase tracking-wider shadow transition"
+                >
+                  {guardandoLiquidacion ? 'Guardando...' : '💾 Guardar Liquidaciones en Supabase'}
+                </button>
+              </div>
+            </div>
+
+            {/* SELECTOR DE CANAL ACTIVO AL ESCANEAR */}
+            <div className="bg-slate-900 border border-slate-800 p-5 rounded-xl space-y-4">
+              <div className="flex flex-wrap justify-between items-center gap-2 border-b border-slate-800 pb-3">
+                <span className="font-bold uppercase text-amber-400 text-[11px]">1. Canal al Escanear</span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCanalEdicionLiq('mayoristas')}
+                    className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition ${
+                      canalEdicionLiq === 'mayoristas'
+                        ? 'bg-amber-500 text-slate-950 font-black'
+                        : 'bg-slate-950 text-slate-400 border border-slate-800 hover:text-white'
+                    }`}
+                  >
+                    💼 Mayoristas
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCanalEdicionLiq('publico')}
+                    className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition ${
+                      canalEdicionLiq === 'publico'
+                        ? 'bg-amber-500 text-slate-950 font-black'
+                        : 'bg-slate-950 text-slate-400 border border-slate-800 hover:text-white'
+                    }`}
+                  >
+                    🛍️ Público
+                  </button>
+                </div>
+              </div>
+
+              <label className="block font-bold uppercase text-amber-400 text-[11px]">
+                📷 Escanear o Buscar Joya para Liquidación / Oferta
+              </label>
+              <div className="flex gap-2">
+                <input
+                  ref={inputEscaneoLiqRef}
+                  type="text"
+                  value={codigoEscaneoLiq}
+                  onChange={(e) => setCodigoEscaneoLiq(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      agregarALiquidacionPorEscaneo();
+                    }
+                  }}
+                  placeholder="Escanea código de barras, SKU o nombre de pieza..."
+                  className="flex-1 p-3 bg-slate-950 border border-amber-500/50 rounded-lg text-amber-300 font-mono text-sm focus:outline-none focus:border-amber-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => agregarALiquidacionPorEscaneo()}
+                  className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black px-5 py-3 rounded-lg uppercase tracking-wider transition"
+                >
+                  Agregar a Liquidación
+                </button>
+              </div>
+
+              {mensajeLiquidacion && (
+                <div className={`p-3 rounded-lg border font-bold ${
+                  mensajeLiquidacion.tipo === 'ok'
+                    ? 'bg-emerald-600/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-rose-600/15 border-rose-500/40 text-rose-300'
+                }`}>
+                  {mensajeLiquidacion.texto}
+                </div>
+              )}
+            </div>
+
+            {/* CONFIGURACIÓN DE PRECIO ESPECIAL Y BANNER POR PIEZA */}
+            {productoLiqActual && (
+              <div className="bg-slate-900 border border-amber-500/40 p-6 rounded-xl space-y-5">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-slate-800 pb-4">
+                  <div className="flex items-center space-x-3">
+                    <img
+                      src={productoLiqActual.fotos?.[0] || 'https://images.unsplash.com/photo-1605100804763-247f67b3557e?w=800'}
+                      alt={productoLiqActual.nombre}
+                      className="w-14 h-14 object-cover rounded-lg border border-slate-700 shrink-0"
+                    />
+                    <div>
+                      <span className="text-[10px] font-mono uppercase text-amber-400 font-bold">
+                        Categoría original intacta: {productoLiqActual.categoria} • SKU: {productoLiqActual.sku}
+                      </span>
+                      <h3 className="text-base font-serif font-bold text-white">{productoLiqActual.nombre}</h3>
+                      <p className="text-slate-400 text-[11px]">
+                        Precio Público Base: Q{productoLiqActual.precioMinorista} • Mayoreo Base: {productoLiqActual.tipoPrecioMayorista === 'pieza' ? `Q${productoLiqActual.precioPiezaMayorista}/pza` : 'Por Gramo'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className="bg-amber-500 text-slate-950 font-black px-3 py-1 rounded-full text-[11px] uppercase">
+                      Banner: {configLiqActual.bannerTexto || 'Liquidación'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => quitarDeLiquidacion(productoLiqActual.id)}
+                      className="bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 font-bold px-3 py-1 rounded-lg text-[11px] transition"
+                    >
+                      Quitar de liquidación
+                    </button>
+                  </div>
+                </div>
+
+                {/* TEXTO DEL BANNER / ETIQUETA */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-950 p-4 rounded-xl border border-slate-800">
+                  <div>
+                    <label className="block font-bold text-amber-400 uppercase text-[10px] mb-1">
+                      Texto del Banner / Etiqueta en su Categoría ({productoLiqActual.categoria})
+                    </label>
+                    <input
+                      type="text"
+                      value={configLiqActual.bannerTexto}
+                      onChange={(e) => actualizarLiquidacionProducto(productoLiqActual.id, { bannerTexto: e.target.value })}
+                      placeholder="Ej. Liquidación, Oferta"
+                      className="w-full p-2.5 bg-slate-900 border border-slate-700 rounded-lg text-white font-bold"
+                    />
+                  </div>
+                  <div className="flex items-end">
+                    <p className="text-[11px] text-slate-400">
+                      La pieza permanece en <strong className="text-white">{productoLiqActual.categoria}</strong> y también aparece en la sección/filtro de liquidación sin duplicar el producto.
+                    </p>
+                  </div>
+                </div>
+
+                {/* BLOQUES SEPARADOS: MAYORISTAS VS PÚBLICO */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* MAYORISTAS */}
+                  <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-3">
+                    <div className="flex justify-between items-center border-b border-slate-800 pb-2">
+                      <span className="font-bold uppercase text-amber-400 text-[11px]">💼 Liquidación Mayoristas</span>
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={configLiqActual.mayoristaActivo}
+                          onChange={(e) => actualizarLiquidacionProducto(productoLiqActual.id, { mayoristaActivo: e.target.checked })}
+                          className="w-4 h-4 rounded text-amber-500"
+                        />
+                        <span className="font-bold text-white text-[11px]">Activa Mayoristas</span>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-slate-400 text-[10px] font-bold uppercase mb-1">Tipo de Precio</label>
+                        <select
+                          value={configLiqActual.mayoristaTipo}
+                          onChange={(e) => actualizarLiquidacionProducto(productoLiqActual.id, { mayoristaTipo: e.target.value as 'gramo' | 'pieza' | 'porcentaje' })}
+                          className="w-full p-2 bg-slate-900 border border-slate-700 rounded text-white font-bold"
+                        >
+                          <option value="gramo">Tarifa especial por gramo (Q/g)</option>
+                          <option value="pieza">Precio fijo por pieza (Q)</option>
+                          <option value="porcentaje">Descuento porcentaje (%)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-slate-400 text-[10px] font-bold uppercase mb-1">
+                          {configLiqActual.mayoristaTipo === 'gramo'
+                            ? 'Tarifa Liquidación (Q/g)'
+                            : configLiqActual.mayoristaTipo === 'pieza'
+                              ? 'Precio Pieza Liquidación (Q)'
+                              : 'Descuento Mayorista (%)'}
+                        </label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={configLiqActual.mayoristaValor || ''}
+                          onChange={(e) => actualizarLiquidacionProducto(productoLiqActual.id, { mayoristaValor: Number(e.target.value) })}
+                          className="w-full p-2 bg-slate-900 border border-amber-500/60 rounded text-amber-400 font-mono font-bold"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* PÚBLICO */}
+                  <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-3">
+                    <div className="flex justify-between items-center border-b border-slate-800 pb-2">
+                      <span className="font-bold uppercase text-amber-400 text-[11px]">🛍️ Oferta / Liquidación Público</span>
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={configLiqActual.publicoActivo}
+                          onChange={(e) => actualizarLiquidacionProducto(productoLiqActual.id, { publicoActivo: e.target.checked })}
+                          className="w-4 h-4 rounded text-amber-500"
+                        />
+                        <span className="font-bold text-white text-[11px]">Activa Público</span>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-slate-400 text-[10px] font-bold uppercase mb-1">Tipo de Oferta</label>
+                        <select
+                          value={configLiqActual.publicoTipo}
+                          onChange={(e) => actualizarLiquidacionProducto(productoLiqActual.id, { publicoTipo: e.target.value as 'precio' | 'porcentaje' })}
+                          className="w-full p-2 bg-slate-900 border border-slate-700 rounded text-white font-bold"
+                        >
+                          <option value="precio">Precio especial público (Q)</option>
+                          <option value="porcentaje">Descuento porcentaje (%)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-slate-400 text-[10px] font-bold uppercase mb-1">
+                          {configLiqActual.publicoTipo === 'precio' ? 'Precio Oferta Público (Q)' : 'Descuento Público (%)'}
+                        </label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={configLiqActual.publicoValor || ''}
+                          onChange={(e) => actualizarLiquidacionProducto(productoLiqActual.id, { publicoValor: Number(e.target.value) })}
+                          className="w-full p-2 bg-slate-900 border border-emerald-500/60 rounded text-emerald-400 font-mono font-bold"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* LISTADO DE PIEZAS EN LIQUIDACIÓN FILTRADO POR CANAL */}
+            <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+              <div className="p-4 border-b border-slate-800 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                <div>
+                  <h3 className="font-bold uppercase text-amber-400 text-[11px]">
+                    📋 Piezas Marcadas en Liquidación / Oferta ({piezasEnLiquidacion.length})
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Haz clic en una pieza para ajustar su precio o banner sin alterar su categoría original.
+                  </p>
+                </div>
+
+                <div className="flex gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-[11px] font-bold">
+                  {(['Todos', 'Mayoristas', 'Público'] as const).map((canal) => (
+                    <button
+                      key={canal}
+                      type="button"
+                      onClick={() => setFiltroCanalLiq(canal)}
+                      className={`px-3 py-1 rounded transition ${
+                        filtroCanalLiq === canal ? 'bg-amber-500 text-slate-950 font-black' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {canal}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {piezasEnLiquidacion.length === 0 ? (
+                <p className="p-6 text-center text-slate-500">
+                  No hay piezas en liquidación bajo este filtro de canal.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-800 max-h-80 overflow-y-auto">
+                  {piezasEnLiquidacion.map((p: any) => {
+                    const liq: ConfigLiquidacionProducto = {
+                      ...liquidacionPorDefecto,
+                      ...(p.liquidacion || {})
+                    };
+                    return (
+                      <div
+                        key={`liq_${p.id}`}
+                        className="p-3.5 flex items-center justify-between gap-3 hover:bg-slate-800/40 transition"
+                      >
+                        <div
+                          onClick={() => setProductoLiqSeleccionadoId(p.id)}
+                          className="flex items-center space-x-3 cursor-pointer flex-1"
+                        >
+                          <img
+                            src={p.fotos?.[0] || 'https://images.unsplash.com/photo-1605100804763-247f67b3557e?w=800'}
+                            alt={p.nombre}
+                            className="w-11 h-11 object-cover rounded border border-slate-700 shrink-0"
+                          />
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="font-bold text-white text-sm">{p.nombre}</p>
+                              <span className="bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded text-[10px] font-bold uppercase">
+                                {liq.bannerTexto || 'Liquidación'}
+                              </span>
+                              <span className="bg-slate-800 text-slate-300 px-2 py-0.5 rounded text-[10px] font-bold">
+                                Cat: {p.categoria}
+                              </span>
+                            </div>
+                            <p className="text-[10px] font-mono text-slate-400 mt-0.5">
+                              {liq.mayoristaActivo
+                                ? `Mayoristas: ${liq.mayoristaTipo === 'gramo' ? `Q${liq.mayoristaValor}/g` : liq.mayoristaTipo === 'pieza' ? `Q${liq.mayoristaValor}/pza` : `${liq.mayoristaValor}% OFF`}`
+                                : 'Mayoristas: Normal'}
+                              {' • '}
+                              {liq.publicoActivo
+                                ? `Público: ${liq.publicoTipo === 'precio' ? `Q${liq.publicoValor}` : `${liq.publicoValor}% OFF`}`
+                                : 'Público: Normal'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setProductoLiqSeleccionadoId(p.id)}
+                            className="bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 font-bold px-3 py-1 rounded text-[11px] transition"
+                          >
+                            Ajustar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => quitarDeLiquidacion(p.id)}
+                            className="bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white font-bold px-2.5 py-1 rounded text-[11px] transition"
+                          >
+                            Quitar
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -2337,15 +2889,22 @@ function AdminDashboard() {
                       <div className="flex-1 space-y-1">
                         <div className="flex justify-between items-start">
                           <p className="font-bold text-white text-sm">{p.nombre}</p>
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold border uppercase ${estadoStock.clase}`}>
-                            {estadoStock.texto}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {p.liquidacion?.activo && (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold border uppercase bg-amber-500/20 text-amber-300 border-amber-500/40">
+                                {p.liquidacion.bannerTexto || 'Liquidación'}
+                              </span>
+                            )}
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold border uppercase ${estadoStock.clase}`}>
+                              {estadoStock.texto}
+                            </span>
+                          </div>
                         </div>
                         <p className="text-slate-400">SKU: <span className="text-amber-400 font-mono">{p.sku}</span> {p.barcode ? `| Barcode: ${p.barcode}` : ''}</p>
                         <p className="text-slate-300">
                           {p.color ? `Color: ${p.color} | ` : ''}Baño: <span className="text-amber-300 font-semibold">{p.bano || 'Sin baño'}</span>
                         </p>
-                        <p className="font-bold text-emerald-400">Precio: Q{p.precioMinorista} {p.tipoPrecioMayorista === 'pieza' ? `| Mayoreo Pieza: Q{p.precioPiezaMayorista}` : '| Mayoreo: Por Gramo'}</p>
+                        <p className="font-bold text-emerald-400">Precio: Q{p.precioMinorista} {p.tipoPrecioMayorista === 'pieza' ? `| Mayoreo Pieza: Q${p.precioPiezaMayorista}` : '| Mayoreo: Por Gramo'}</p>
                         
                         {p.variantes && p.variantes.length > 0 && (
                           <div className="pt-2 border-t border-slate-800 space-y-1">

@@ -17,6 +17,7 @@ export default function TiendaPublica() {
   const [carrito, setCarrito] = useState<any[]>([]);
   const [busqueda, setBusqueda] = useState('');
   const [categoriaFiltro, setCategoriaFiltro] = useState('Todas');
+  const [soloLiquidacionFiltro, setSoloLiquidacionFiltro] = useState(false);
   const [productoSeleccionadoModal, setProductoSeleccionadoModal] = useState<any>(null);
   const [fotoActivaIndex, setFotoActivaIndex] = useState(0);
   const [varianteElegida, setVarianteElegida] = useState<any>(null);
@@ -89,7 +90,8 @@ export default function TiendaPublica() {
             id: v.id || `v_${vIdx}`,
             sku: v.sku || '',
             barcode: v.barcode || ''
-          }))
+          })),
+          liquidacion: p.liquidacion || null
         }));
         setProductos(prodsMapeados);
       }
@@ -169,21 +171,88 @@ export default function TiendaPublica() {
     return carrito.some(item => item.productoId === productoId);
   };
 
-  const obtenerPrecioCalculado = (producto: any, variante: any) => {
-    if (esMayorista && clienteMayoristaActivo) {
-      if (producto.tipo_precio_mayorista === 'pieza') {
-        return Number(producto.precio_pieza_mayorista || 0);
-      }
-      let preciosGramoFinal = clienteMayoristaActivo.precios_gramo || clienteMayoristaActivo.preciosGramoPorCategoria || {};
-      const tarifaGramo = preciosGramoFinal[producto.categoria] || 36;
-      const pesoUnitario = variante?.peso || producto.variantes[0]?.peso || 1;
-      return Number((pesoUnitario * tarifaGramo).toFixed(2));
+  // RESOLVER LIQUIDACIÓN / OFERTA SEPARADA POR CANAL (MAYORISTAS VS PÚBLICO)
+  const obtenerInfoLiquidacion = (producto: any, variante: any) => {
+    const liq = producto?.liquidacion;
+    const pesoUnitario = Number(variante?.peso || producto?.variantes?.[0]?.peso || 1);
+    const precioPublicoBase = Number(producto?.precioMinorista || 0);
+    const esPorPieza = producto?.tipo_precio_mayorista === 'pieza';
+    const precioPiezaMayBase = Number(producto?.precio_pieza_mayorista || 0);
+
+    let preciosGramoCliente = clienteMayoristaActivo?.precios_gramo || clienteMayoristaActivo?.preciosGramoPorCategoria || {};
+    const tarifaGramoCliente = Number(preciosGramoCliente[producto?.categoria] || 36);
+    const precioMayoristaBase = esPorPieza
+      ? precioPiezaMayBase
+      : Number((pesoUnitario * tarifaGramoCliente).toFixed(2));
+
+    if (!liq || !liq.activo) {
+      return {
+        activa: false,
+        bannerTexto: '',
+        precio: esMayorista && clienteMayoristaActivo ? precioMayoristaBase : precioPublicoBase,
+        precioTachado: null as number | null,
+        tarifaGramoEspecial: null as number | null,
+      };
     }
-    return producto.precioMinorista;
+
+    if (esMayorista && clienteMayoristaActivo && liq.mayoristaActivo) {
+      const valor = Number(liq.mayoristaValor || 0);
+      let precioFinal = precioMayoristaBase;
+      let tarifaEspecial: number | null = null;
+
+      if (liq.mayoristaTipo === 'gramo') {
+        tarifaEspecial = valor;
+        precioFinal = Number((pesoUnitario * valor).toFixed(2));
+      } else if (liq.mayoristaTipo === 'pieza') {
+        precioFinal = valor;
+      } else if (liq.mayoristaTipo === 'porcentaje') {
+        precioFinal = Number((precioMayoristaBase * (1 - valor / 100)).toFixed(2));
+      }
+
+      return {
+        activa: true,
+        bannerTexto: liq.bannerTexto || 'Liquidación',
+        precio: precioFinal,
+        precioTachado: precioMayoristaBase > precioFinal ? precioMayoristaBase : null,
+        tarifaGramoEspecial: tarifaEspecial,
+      };
+    }
+
+    if ((!esMayorista || !clienteMayoristaActivo) && liq.publicoActivo) {
+      const valor = Number(liq.publicoValor || 0);
+      let precioFinal = precioPublicoBase;
+
+      if (liq.publicoTipo === 'precio') {
+        precioFinal = valor;
+      } else if (liq.publicoTipo === 'porcentaje') {
+        precioFinal = Number((precioPublicoBase * (1 - valor / 100)).toFixed(2));
+      }
+
+      return {
+        activa: true,
+        bannerTexto: liq.bannerTexto || 'Oferta',
+        precio: precioFinal,
+        precioTachado: precioPublicoBase > precioFinal ? precioPublicoBase : null,
+        tarifaGramoEspecial: null,
+      };
+    }
+
+    return {
+      activa: false,
+      bannerTexto: '',
+      precio: esMayorista && clienteMayoristaActivo ? precioMayoristaBase : precioPublicoBase,
+      precioTachado: null as number | null,
+      tarifaGramoEspecial: null as number | null,
+    };
+  };
+
+  const obtenerPrecioCalculado = (producto: any, variante: any) => {
+    return obtenerInfoLiquidacion(producto, variante).precio;
   };
 
   const irACategoriaEspecifica = (nombreCat: string) => {
     setCategoriaFiltro(nombreCat);
+    setSoloLiquidacionFiltro(false);
     setVistaActual('catalogo');
     setMenuMovilAbierto(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -213,6 +282,7 @@ export default function TiendaPublica() {
     }
 
     const precioCalculado = obtenerPrecioCalculado(productoSeleccionadoModal, varianteElegida);
+    const infoLiq = obtenerInfoLiquidacion(productoSeleccionadoModal, varianteElegida);
 
     const itemEnCarrito = {
       id: `${productoSeleccionadoModal.id}-${varianteElegida.id}`,
@@ -225,6 +295,7 @@ export default function TiendaPublica() {
       bano: productoSeleccionadoModal.bano || 'Sin baño',
       pesoUnitario: varianteElegida.peso,
       precio: precioCalculado,
+      etiquetaLiquidacion: infoLiq.activa ? infoLiq.bannerTexto : '',
       foto: productoSeleccionadoModal.fotos[0],
       cantidad: cantidadModal,
       stockMaximo: varianteElegida.stock
@@ -299,7 +370,7 @@ export default function TiendaPublica() {
       items: carrito.map((item, index) => ({
         id: index + 1,
         productoId: item.productoId,
-        nombre: `${item.nombre} (Talla: ${item.medida})${item.color ? ` - ${item.color}` : ''}${item.bano && item.bano !== 'Sin baño' ? ` [${item.bano}]` : ''}`,
+        nombre: `${item.nombre} (Talla: ${item.medida})${item.color ? ` - ${item.color}` : ''}${item.bano && item.bano !== 'Sin baño' ? ` [${item.bano}]` : ''}${item.etiquetaLiquidacion ? ` [${item.etiquetaLiquidacion}]` : ''}`,
         sku: item.sku || '',
         barcode: item.barcode || '',
         peso: item.pesoUnitario || 0,
@@ -416,6 +487,7 @@ export default function TiendaPublica() {
   const productosFiltrados = productos.filter(p => {
     const q = busqueda.toLowerCase().trim();
     const coincideCategoria = categoriaFiltro === 'Todas' || p.categoria === categoriaFiltro;
+    const coincideLiquidacion = !soloLiquidacionFiltro || obtenerInfoLiquidacion(p, p.variantes?.[0]).activa;
     const coincideBusqueda = !q ||
       p.nombre.toLowerCase().includes(q) ||
       p.sku.toLowerCase().includes(q) ||
@@ -426,7 +498,7 @@ export default function TiendaPublica() {
         (v.sku && v.sku.toLowerCase().includes(q)) ||
         (v.barcode && v.barcode.toLowerCase().includes(q))
       ));
-    return coincideCategoria && coincideBusqueda;
+    return coincideCategoria && coincideLiquidacion && coincideBusqueda;
   });
 
   const productosSimilares = productoSeleccionadoModal 
@@ -475,7 +547,7 @@ export default function TiendaPublica() {
                 <span className="text-2xl font-bold">{menuMovilAbierto ? '✕' : '☰'}</span>
               </button>
 
-              <div className="flex items-center space-x-3 cursor-pointer" onClick={() => { setVistaActual('inicio'); setCategoriaFiltro('Todas'); }}>
+              <div className="flex items-center space-x-3 cursor-pointer" onClick={() => { setVistaActual('inicio'); setCategoriaFiltro('Todas'); setSoloLiquidacionFiltro(false); }}>
                 <div className="w-10 h-10 bg-[#f7f2e7] text-amber-700 font-serif font-black text-xl flex items-center justify-center rounded-lg border border-amber-300 overflow-hidden shrink-0 shadow-sm">
                   {infoAdmin.logoUrl ? (
                     <img src={infoAdmin.logoUrl} alt="Logo AG47" className="w-full h-full object-cover" />
@@ -496,7 +568,7 @@ export default function TiendaPublica() {
             <nav className="hidden md:flex items-center space-x-8 text-xs font-bold uppercase tracking-wider text-zinc-700">
               <button onClick={() => setVistaActual('inicio')} className={`transition ${vistaActual === 'inicio' ? 'text-amber-800 border-b-2 border-amber-700 pb-1' : 'hover:text-amber-700'}`}>Inicio</button>
               <button onClick={() => setVistaActual('categorias')} className={`transition ${vistaActual === 'categorias' ? 'text-amber-800 border-b-2 border-amber-700 pb-1' : 'hover:text-amber-700'}`}>Categorías</button>
-              <button onClick={() => { setVistaActual('catalogo'); setCategoriaFiltro('Todas'); }} className={`transition ${vistaActual === 'catalogo' ? 'text-amber-800 border-b-2 border-amber-700 pb-1' : 'hover:text-amber-700'}`}>Catálogo</button>
+              <button onClick={() => { setVistaActual('catalogo'); setCategoriaFiltro('Todas'); setSoloLiquidacionFiltro(false); }} className={`transition ${vistaActual === 'catalogo' ? 'text-amber-800 border-b-2 border-amber-700 pb-1' : 'hover:text-amber-700'}`}>Catálogo</button>
               <button onClick={() => setVistaActual('historial')} className={`transition ${vistaActual === 'historial' ? 'text-amber-800 border-b-2 border-amber-700 pb-1' : 'hover:text-amber-700'}`}>Mis Pedidos</button>
               {!esMayorista && (
                 <button onClick={() => { setVistaActual('login'); setSolicitudEnviada(false); }} className={`transition ${vistaActual === 'login' || vistaActual === 'registro_mayorista' ? 'text-amber-800 border-b-2 border-amber-700 pb-1' : 'hover:text-amber-800'}`}>Iniciar Sesión</button>
@@ -556,7 +628,7 @@ export default function TiendaPublica() {
                   📂 Categorías
                 </button>
                 <button 
-                  onClick={() => { setVistaActual('catalogo'); setCategoriaFiltro('Todas'); setMenuMovilAbierto(false); }} 
+                  onClick={() => { setVistaActual('catalogo'); setCategoriaFiltro('Todas'); setSoloLiquidacionFiltro(false); setMenuMovilAbierto(false); }} 
                   className="text-left py-2 px-3 rounded hover:bg-[#f7f2e8] transition"
                 >
                   💎 Catálogo Completo
@@ -615,7 +687,7 @@ export default function TiendaPublica() {
                     <button onClick={() => setVistaActual('categorias')} className="bg-amber-700 hover:bg-amber-800 text-white font-bold px-8 py-3 rounded-md text-xs uppercase tracking-wider transition shadow-md">
                       Ver Categorías
                     </button>
-                    <button onClick={() => { setVistaActual('catalogo'); setCategoriaFiltro('Todas'); }} className="bg-white hover:bg-[#f2ece1] text-zinc-900 font-bold px-8 py-3 rounded-md text-xs uppercase tracking-wider border border-amber-300 transition">
+                    <button onClick={() => { setVistaActual('catalogo'); setCategoriaFiltro('Todas'); setSoloLiquidacionFiltro(false); }} className="bg-white hover:bg-[#f2ece1] text-zinc-900 font-bold px-8 py-3 rounded-md text-xs uppercase tracking-wider border border-amber-300 transition">
                       Ver Catálogo Completo
                     </button>
                   </div>
@@ -668,11 +740,12 @@ export default function TiendaPublica() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-6">
                   {productos.slice(0, 4).map((prod) => {
-                    const precioAMostrar = obtenerPrecioCalculado(prod, prod.variantes?.[0]);
+                    const infoLiq = obtenerInfoLiquidacion(prod, prod.variantes?.[0]);
+                    const precioAMostrar = infoLiq.precio;
                     const pesoBase = prod.variantes?.[0]?.peso || 0;
                     
                     let preciosGramoCliente = clienteMayoristaActivo?.precios_gramo || clienteMayoristaActivo?.preciosGramoPorCategoria || {};
-                    const tarifaGramo = preciosGramoCliente[prod.categoria] || 36;
+                    const tarifaGramo = infoLiq.tarifaGramoEspecial ?? (preciosGramoCliente[prod.categoria] || 36);
                     const stockTotal = calcularStockTotalProducto(prod);
                     const estaAgotadoTotal = stockTotal <= 0;
                     const esPorPieza = prod.tipo_precio_mayorista === 'pieza';
@@ -684,6 +757,11 @@ export default function TiendaPublica() {
                             <img src={prod.fotos[0]} alt={prod.nombre} className={`w-full h-full object-cover transition duration-500 ${estaAgotadoTotal ? 'grayscale' : 'group-hover:scale-105'}`} />
                             
                             <div className="absolute top-3 left-3 flex flex-col gap-1">
+                              {infoLiq.activa && !estaAgotadoTotal && (
+                                <span className="bg-rose-600 text-white text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded shadow-md">
+                                  {infoLiq.bannerTexto}
+                                </span>
+                              )}
                               {prod.esNuevo && !estaAgotadoTotal && <span className="bg-amber-600 text-white text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded shadow-sm">Nuevo</span>}
                               {estaAgotadoTotal && <span className="bg-rose-700 text-white text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded shadow-md">AGOTADO</span>}
                             </div>
@@ -710,11 +788,17 @@ export default function TiendaPublica() {
                                   <span className="text-[10px] text-emerald-800 font-mono font-semibold">Q{tarifaGramo}/g</span>
                                 </>
                               )}
+                              {infoLiq.precioTachado !== null && (
+                                <span className="text-[10px] line-through text-zinc-400 font-mono">Q{infoLiq.precioTachado.toFixed(2)}</span>
+                              )}
                               <span className="font-bold text-sm text-amber-900">Total: Q{precioAMostrar.toFixed(2)}</span>
                             </div>
                           ) : (
                             <div className="flex flex-col">
-                              <span className="font-bold text-sm text-zinc-900">Q{precioAMostrar}.00</span>
+                              {infoLiq.precioTachado !== null && (
+                                <span className="text-[10px] line-through text-zinc-400 font-mono">Q{infoLiq.precioTachado.toFixed(2)}</span>
+                              )}
+                              <span className="font-bold text-sm text-zinc-900">Q{Number(precioAMostrar).toFixed(2)}</span>
                             </div>
                           )}
                           <button className={`font-bold text-xs px-3 py-1.5 rounded transition ${estaAgotadoTotal ? 'bg-zinc-200 text-zinc-500' : 'bg-zinc-900 hover:bg-amber-700 text-white'}`}>
@@ -820,9 +904,23 @@ export default function TiendaPublica() {
             <div className="flex flex-col md:flex-row justify-between items-center mb-8 border-b border-[#ebd9c1] pb-6 gap-4">
               <div>
                 <span className="text-xs font-mono text-amber-800 uppercase font-bold">Catálogo de Joyería</span>
-                <h2 className="text-2xl font-serif uppercase tracking-widest text-zinc-900 font-bold">{categoriaFiltro === 'Todas' ? 'Todos los Productos' : `Categoría: ${categoriaFiltro}`}</h2>
+                <h2 className="text-2xl font-serif uppercase tracking-widest text-zinc-900 font-bold">
+                  {soloLiquidacionFiltro
+                    ? (esMayorista ? 'Liquidación Mayoristas' : 'Ofertas y Liquidación Público')
+                    : (categoriaFiltro === 'Todas' ? 'Todos los Productos' : `Categoría: ${categoriaFiltro}`)}
+                </h2>
               </div>
               <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={() => setSoloLiquidacionFiltro(!soloLiquidacionFiltro)}
+                  className={`px-4 py-1.5 rounded-full text-xs font-bold transition border ${
+                    soloLiquidacionFiltro
+                      ? 'bg-rose-600 text-white border-rose-700'
+                      : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                  }`}
+                >
+                  {esMayorista ? '🔥 Liquidación Mayorista' : '🔥 Ofertas / Liquidación'}
+                </button>
                 <button onClick={() => setCategoriaFiltro('Todas')} className={`px-4 py-1.5 rounded-full text-xs font-bold transition ${categoriaFiltro === 'Todas' ? 'bg-amber-800 text-white' : 'bg-[#f4ebd9] text-zinc-700'}`}>Todas</button>
                 {todasLasCategorias.map((c) => (
                   <button key={c.id} onClick={() => setCategoriaFiltro(c.nombre)} className={`px-4 py-1.5 rounded-full text-xs font-bold transition ${categoriaFiltro === c.nombre ? 'bg-amber-800 text-white' : 'bg-[#f4ebd9] text-zinc-700'}`}>{c.nombre}</button>
@@ -831,11 +929,12 @@ export default function TiendaPublica() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-6">
               {productosFiltrados.map((prod) => {
-                const precioAMostrar = obtenerPrecioCalculado(prod, prod.variantes?.[0]);
+                const infoLiq = obtenerInfoLiquidacion(prod, prod.variantes?.[0]);
+                const precioAMostrar = infoLiq.precio;
                 const pesoBase = prod.variantes?.[0]?.peso || 0;
                 
                 let preciosGramoCliente = clienteMayoristaActivo?.precios_gramo || clienteMayoristaActivo?.preciosGramoPorCategoria || {};
-                const tarifaGramo = preciosGramoCliente[prod.categoria] || 36;
+                const tarifaGramo = infoLiq.tarifaGramoEspecial ?? (preciosGramoCliente[prod.categoria] || 36);
                 const stockTotal = calcularStockTotalProducto(prod);
                 const estaAgotadoTotal = stockTotal <= 0;
                 const esPorPieza = prod.tipo_precio_mayorista === 'pieza';
@@ -845,11 +944,18 @@ export default function TiendaPublica() {
                     <div>
                       <div className="relative aspect-square overflow-hidden bg-[#f3ece0]">
                         <img src={prod.fotos[0]} alt={prod.nombre} className={`w-full h-full object-cover transition duration-500 ${estaAgotadoTotal ? 'grayscale' : 'group-hover:scale-105'}`} />
-                        {estaAgotadoTotal && (
-                          <span className="absolute top-3 left-3 bg-rose-700 text-white text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded shadow-md">
-                            AGOTADO
-                          </span>
-                        )}
+                        <div className="absolute top-3 left-3 flex flex-col gap-1">
+                          {infoLiq.activa && !estaAgotadoTotal && (
+                            <span className="bg-rose-600 text-white text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded shadow-md">
+                              {infoLiq.bannerTexto}
+                            </span>
+                          )}
+                          {estaAgotadoTotal && (
+                            <span className="bg-rose-700 text-white text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded shadow-md">
+                              AGOTADO
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <div className="p-4 space-y-1">
                         <span className="text-[10px] font-mono uppercase text-amber-800 font-semibold">SKU: {prod.sku}</span>
@@ -873,11 +979,17 @@ export default function TiendaPublica() {
                               <span className="text-[10px] text-emerald-800 font-mono font-semibold">Q{tarifaGramo}/g</span>
                             </>
                           )}
+                          {infoLiq.precioTachado !== null && (
+                            <span className="text-[10px] line-through text-zinc-400 font-mono">Q{infoLiq.precioTachado.toFixed(2)}</span>
+                          )}
                           <span className="font-bold text-sm text-amber-900">Total: Q{precioAMostrar.toFixed(2)}</span>
                         </div>
                       ) : (
                         <div className="flex flex-col">
-                          <span className="font-bold text-sm text-zinc-900">Q{precioAMostrar}.00</span>
+                          {infoLiq.precioTachado !== null && (
+                            <span className="text-[10px] line-through text-zinc-400 font-mono">Q{infoLiq.precioTachado.toFixed(2)}</span>
+                          )}
+                          <span className="font-bold text-sm text-zinc-900">Q{Number(precioAMostrar).toFixed(2)}</span>
                         </div>
                       )}
                       <button className={`font-bold text-xs px-3 py-1.5 rounded transition ${estaAgotadoTotal ? 'bg-zinc-200 text-zinc-500' : 'bg-zinc-900 hover:bg-amber-700 text-white'}`}>
@@ -939,7 +1051,14 @@ export default function TiendaPublica() {
                           >
                             <img src={item.foto} alt={item.nombre} className="w-12 h-12 object-cover rounded bg-zinc-100 group-hover:opacity-80 transition" />
                             <div>
-                              <p className="font-bold text-zinc-900 group-hover:text-amber-800 transition">{item.nombre} | Talla: {item.medida}</p>
+                              <p className="font-bold text-zinc-900 group-hover:text-amber-800 transition">
+                                {item.nombre} | Talla: {item.medida}
+                                {item.etiquetaLiquidacion && (
+                                  <span className="ml-2 bg-rose-600 text-white text-[9px] px-1.5 py-0.5 rounded uppercase">
+                                    {item.etiquetaLiquidacion}
+                                  </span>
+                                )}
+                              </p>
                               <span className="text-[10px] font-mono text-zinc-400">
                                 SKU: {item.sku}{item.barcode ? ` | Barcode: ${item.barcode}` : ''}{item.color ? ` | Color: ${item.color}` : ''}{item.bano && item.bano !== 'Sin baño' ? ` | ${item.bano}` : ''} {esMayorista && `| Peso: ${item.pesoUnitario}g`}
                               </span>
@@ -1259,7 +1378,9 @@ export default function TiendaPublica() {
         )}
       </div>
 
-      {productoSeleccionadoModal && (
+      {productoSeleccionadoModal && (() => {
+        const infoLiqModal = obtenerInfoLiquidacion(productoSeleccionadoModal, varianteElegida);
+        return (
         <div className="fixed inset-0 bg-zinc-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl max-w-3xl w-full my-8 p-6 sm:p-8 space-y-8 shadow-2xl border border-amber-200 relative max-h-[90vh] overflow-y-auto">
             <button onClick={() => setProductoSeleccionadoModal(null)} className="absolute top-4 right-4 bg-zinc-100 hover:bg-zinc-200 text-zinc-600 font-bold w-8 h-8 rounded-full flex items-center justify-center z-10">✕</button>
@@ -1267,7 +1388,12 @@ export default function TiendaPublica() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-start">
               
               <div className="space-y-3">
-                <div className="aspect-square bg-white rounded-xl overflow-hidden border border-zinc-200">
+                <div className="relative aspect-square bg-white rounded-xl overflow-hidden border border-zinc-200">
+                  {infoLiqModal.activa && (
+                    <span className="absolute top-3 left-3 z-10 bg-rose-600 text-white text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded shadow-md">
+                      {infoLiqModal.bannerTexto}
+                    </span>
+                  )}
                   <img src={productoSeleccionadoModal.fotos[fotoActivaIndex] || productoSeleccionadoModal.fotos[0]} alt="" className="w-full h-full object-cover" />
                 </div>
                 <div className="flex gap-2 overflow-x-auto pb-1">
@@ -1300,7 +1426,7 @@ export default function TiendaPublica() {
                 {esMayorista && clienteMayoristaActivo ? (() => {
                   const esPorPiezaModal = productoSeleccionadoModal.tipo_precio_mayorista === 'pieza';
                   let preciosGramoModal = clienteMayoristaActivo.precios_gramo || clienteMayoristaActivo.preciosGramoPorCategoria || {};
-                  const tarifaActualModal = preciosGramoModal[productoSeleccionadoModal.categoria] || 36;
+                  const tarifaActualModal = infoLiqModal.tarifaGramoEspecial ?? (preciosGramoModal[productoSeleccionadoModal.categoria] || 36);
                   return (
                     <div className="bg-[#fcfaf7] border border-amber-300/80 p-3.5 rounded-xl space-y-1">
                       {esPorPiezaModal ? (
@@ -1316,21 +1442,29 @@ export default function TiendaPublica() {
                           </div>
                           <div className="flex justify-between text-zinc-600">
                             <span>Precio por gramo asignado:</span>
-                            <strong className="font-mono text-emerald-800">Q{tarifaActualModal.toFixed(2)} /g</strong>
+                            <strong className="font-mono text-emerald-800">Q{Number(tarifaActualModal).toFixed(2)} /g</strong>
                           </div>
                         </>
                       )}
                       <div className="border-t border-amber-200/60 pt-2 flex justify-between items-baseline">
                         <span className="font-bold text-zinc-700">Precio Total Pieza:</span>
-                        <span className="font-serif font-bold text-2xl text-amber-900">
-                          Q{obtenerPrecioCalculado(productoSeleccionadoModal, varianteElegida).toFixed(2)}
-                        </span>
+                        <div className="text-right">
+                          {infoLiqModal.precioTachado !== null && (
+                            <span className="block text-[11px] line-through text-zinc-400 font-mono">Q{infoLiqModal.precioTachado.toFixed(2)}</span>
+                          )}
+                          <span className="font-serif font-bold text-2xl text-amber-900">
+                            Q{obtenerPrecioCalculado(productoSeleccionadoModal, varianteElegida).toFixed(2)}
+                          </span>
+                        </div>
                       </div>
                     </div>
                   );
                 })() : (
                   <div className="pt-2">
-                    <span className="font-serif font-bold text-3xl text-zinc-900">Q{productoSeleccionadoModal.precioMinorista}.00</span>
+                    {infoLiqModal.precioTachado !== null && (
+                      <span className="block text-xs line-through text-zinc-400 font-mono">Q{infoLiqModal.precioTachado.toFixed(2)}</span>
+                    )}
+                    <span className="font-serif font-bold text-3xl text-zinc-900">Q{Number(infoLiqModal.precio).toFixed(2)}</span>
                   </div>
                 )}
 
@@ -1407,7 +1541,8 @@ export default function TiendaPublica() {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       <footer className="bg-[#f0e6d6] text-zinc-800 py-12 border-t border-[#dfcfb9] text-xs mt-16">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 md:grid-cols-4 gap-8">

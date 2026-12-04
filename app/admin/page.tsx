@@ -1203,6 +1203,51 @@ function AdminDashboard() {
 
   const [pedidoDetalleModal, setPedidoDetalleModal] = useState<any>(null);
 
+  const obtenerFotoYVarianteItemPedido = (item: any) => {
+    const prodMatch = productos.find((p: any) =>
+      (item?.productoId && p.id === item.productoId) ||
+      (item?.sku && p.sku && String(p.sku).toLowerCase() === String(item.sku).toLowerCase()) ||
+      (item?.nombre && p.nombre && String(item.nombre).toLowerCase().startsWith(String(p.nombre).toLowerCase()))
+    );
+
+    const foto =
+      item?.foto ||
+      prodMatch?.fotos?.[0] ||
+      'https://images.unsplash.com/photo-1605100804763-247f67b3557e?w=800';
+
+    const matchTalla = typeof item?.nombre === 'string'
+      ? item.nombre.match(/\(([^)]+)\)/)
+      : null;
+    const variante =
+      item?.variante ||
+      item?.medida ||
+      (matchTalla ? matchTalla[1] : '') ||
+      (Array.isArray(prodMatch?.variantes) && prodMatch.variantes.length > 0
+        ? prodMatch.variantes.map((v: any) => v.medida).filter(Boolean).join(', ')
+        : '');
+
+    return { foto, variante };
+  };
+
+  const abrirModalRevisionPedido = (ped: any) => {
+    const itemsPreparados = (ped.items || []).map((it: any) => {
+      const solicitada = Number(it.cantidadSolicitada ?? 1);
+      const disp = it.cantidadDisponible !== undefined && it.cantidadDisponible !== null
+        ? Number(it.cantidadDisponible)
+        : solicitada;
+      const estadoNormalizado = it.estado === 'Agotado' || disp <= 0 ? 'Agotado' : 'Disponible';
+      return {
+        ...it,
+        estado: estadoNormalizado,
+        cantidadDisponible: estadoNormalizado === 'Agotado' ? 0 : (disp > 0 ? disp : solicitada)
+      };
+    });
+    setPedidoDetalleModal({
+      ...ped,
+      items: itemsPreparados
+    });
+  };
+
   const [cupones, setCupones] = useState([
     { 
       id: 1, 
@@ -1604,10 +1649,50 @@ function AdminDashboard() {
     setPedidos(pedidos.map((p: any) => p.id === pedidoId ? { ...p, estado: nuevoEstado } : p));
   };
 
-  const guardarRevisionPedido = () => {
-    setPedidos(pedidos.map((p: any) => p.id === pedidoDetalleModal.id ? pedidoDetalleModal : p));
+  const guardarYEnviarConfirmacionPedido = async () => {
+    if (!pedidoDetalleModal) return;
+    const pedidoActualizado = {
+      ...pedidoDetalleModal,
+      estado: 'Por confirmar cambios'
+    };
+
+    const actualizados = pedidos.map((p: any) => p.id === pedidoActualizado.id ? pedidoActualizado : p);
+    setPedidos(actualizados);
+    localStorage.setItem('ag47_pedidos_admin', JSON.stringify(actualizados));
+
+    try {
+      await supabase
+        .from('pedidos')
+        .update({
+          estado: pedidoActualizado.estado,
+          items: pedidoActualizado.items
+        })
+        .eq('id', pedidoActualizado.id);
+    } catch (e) {}
+
+    const lineasItems = (pedidoActualizado.items || []).map((it: any) => {
+      const disp = it.cantidadDisponible !== undefined ? Number(it.cantidadDisponible) : Number(it.cantidadSolicitada || 0);
+      if (it.estado === 'Agotado' || disp <= 0) {
+        return `• ${it.nombre}: *AGOTADO* (solicitado: ${it.cantidadSolicitada})`;
+      }
+      return `• ${it.nombre}: *${disp} disponible(s)* de ${it.cantidadSolicitada} solicitado(s)`;
+    });
+
+    let mensaje = `Hola *${pedidoActualizado.cliente}*, revisamos tu pedido *#${pedidoActualizado.id}* en *AG47*:\n\n`;
+    mensaje += `${lineasItems.join('\n')}\n\n`;
+    mensaje += `¿Nos confirmas si procedemos así para preparar tu orden? ¡Gracias!`;
+
+    const clienteMatch = mayoristas.find(
+      (m: any) => m.nombre && pedidoActualizado.cliente && m.nombre.toLowerCase() === String(pedidoActualizado.cliente).toLowerCase()
+    );
+    const telRaw = pedidoActualizado.telefono || clienteMatch?.telefono || '';
+    const telLimpio = String(telRaw).replace(/[^0-9]/g, '');
+    const urlWa = telLimpio
+      ? `https://wa.me/${telLimpio}?text=${encodeURIComponent(mensaje)}`
+      : `https://wa.me/?text=${encodeURIComponent(mensaje)}`;
+
     setPedidoDetalleModal(null);
-    alert('Pedido guardado con su nuevo estado.');
+    window.open(urlWa, '_blank');
   };
 
   const pedidosFiltrados = filtroEstadoPedido === 'Todos'
@@ -1763,7 +1848,7 @@ function AdminDashboard() {
                         <option value="Cancelado">🔴 Cancelado</option>
                       </select>
 
-                      <button onClick={() => setPedidoDetalleModal(ped)} className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-3 py-1.5 rounded text-xs">
+                      <button onClick={() => abrirModalRevisionPedido(ped)} className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-3 py-1.5 rounded text-xs">
                         🔍 Revisar
                       </button>
                     </div>
@@ -1786,23 +1871,42 @@ function AdminDashboard() {
                   <div className="space-y-3">
                     <p className="font-bold uppercase text-amber-400">Artículos Solicitados y Disponibilidad:</p>
                     
-                    {pedidoDetalleModal.items.map((item: any) => (
+                    {pedidoDetalleModal.items.map((item: any) => {
+                      const { foto, variante } = obtenerFotoYVarianteItemPedido(item);
+                      const dispActual = item.cantidadDisponible !== undefined ? Number(item.cantidadDisponible) : Number(item.cantidadSolicitada || 0);
+                      return (
                       <div key={item.id} className="bg-slate-950 border border-slate-800 p-3.5 rounded-lg space-y-3">
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <p className="font-bold text-white text-sm">{item.nombre}</p>
-                            <p className="text-slate-400 text-[11px]">Peso: {item.peso}g | Solicitados: <strong className="text-amber-400">{item.cantidadSolicitada}</strong></p>
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-center space-x-3">
+                            <img
+                              src={foto}
+                              alt={item.nombre}
+                              className="w-14 h-14 object-cover rounded-lg border border-slate-700 shrink-0 bg-slate-900"
+                            />
+                            <div>
+                              <p className="font-bold text-white text-sm">{item.nombre}</p>
+                              {variante && (
+                                <p className="text-amber-300 text-[11px] font-semibold">Variante: {variante}</p>
+                              )}
+                              <p className="text-slate-400 text-[11px]">Peso: {item.peso}g | Solicitados: <strong className="text-amber-400">{item.cantidadSolicitada}</strong></p>
+                            </div>
                           </div>
                         </div>
 
                         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-900">
                           <div className="flex items-center space-x-2">
-                            <span className="text-slate-400 font-bold uppercase text-[10px]">¿Hay stock?</span>
+                            <span className="text-slate-400 font-bold uppercase text-[10px]">Estado:</span>
                             <button
                               type="button"
                               onClick={() => {
-                                const itemsActualizados = pedidoDetalleModal.items.map((it: any) => 
-                                  it.id === item.id ? { ...it, estado: 'Disponible', cantidadDisponible: it.cantidadSolicitada } : it
+                                const itemsActualizados = pedidoDetalleModal.items.map((it: any) =>
+                                  it.id === item.id
+                                    ? {
+                                        ...it,
+                                        estado: 'Disponible',
+                                        cantidadDisponible: Number(it.cantidadDisponible || 0) > 0 ? Number(it.cantidadDisponible) : Number(it.cantidadSolicitada || 1)
+                                      }
+                                    : it
                                 );
                                 setPedidoDetalleModal({ ...pedidoDetalleModal, items: itemsActualizados });
                               }}
@@ -1810,7 +1914,7 @@ function AdminDashboard() {
                                 item.estado === 'Disponible' ? 'bg-emerald-600 text-white shadow' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
                               }`}
                             >
-                              SÍ
+                              ✓ Disponible
                             </button>
                             <button
                               type="button"
@@ -1824,20 +1928,20 @@ function AdminDashboard() {
                                 item.estado === 'Agotado' ? 'bg-rose-600 text-white shadow' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
                               }`}
                             >
-                              NO
+                              ✕ Agotado
                             </button>
                           </div>
 
                           <div className="flex items-center space-x-2">
-                            <span className="text-slate-400 font-bold uppercase text-[10px]">Cant. Disponible:</span>
+                            <span className="text-slate-400 font-bold uppercase text-[10px]">Piezas Disponibles:</span>
                             <div className="inline-flex items-center border border-slate-700 rounded bg-slate-900">
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const actual = item.cantidadDisponible !== undefined ? item.cantidadDisponible : item.cantidadSolicitada;
+                                  const actual = dispActual;
                                   const nuevaCant = Math.max(0, actual - 1);
                                   const itemsActualizados = pedidoDetalleModal.items.map((it: any) => 
-                                    it.id === item.id ? { ...it, cantidadDisponible: nuevaCant, estado: nuevaCant === 0 ? 'Agotado' : it.estado } : it
+                                    it.id === item.id ? { ...it, cantidadDisponible: nuevaCant, estado: nuevaCant === 0 ? 'Agotado' : 'Disponible' } : it
                                   );
                                   setPedidoDetalleModal({ ...pedidoDetalleModal, items: itemsActualizados });
                                 }}
@@ -1847,13 +1951,13 @@ function AdminDashboard() {
                               </button>
                               
                               <span className="px-3 font-mono font-bold text-amber-400">
-                                {item.cantidadDisponible !== undefined ? item.cantidadDisponible : item.cantidadSolicitada}
+                                {dispActual}
                               </span>
                               
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const actual = item.cantidadDisponible !== undefined ? item.cantidadDisponible : item.cantidadSolicitada;
+                                  const actual = dispActual;
                                   const nuevaCant = actual + 1;
                                   const itemsActualizados = pedidoDetalleModal.items.map((it: any) => 
                                     it.id === item.id ? { ...it, cantidadDisponible: nuevaCant, estado: 'Disponible' } : it
@@ -1868,12 +1972,13 @@ function AdminDashboard() {
                           </div>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   <div className="flex justify-end space-x-2 border-t border-slate-800 pt-3">
                     <button onClick={() => setPedidoDetalleModal(null)} className="bg-slate-800 text-slate-300 font-bold px-4 py-2 rounded">Cancelar</button>
-                    <button onClick={guardarRevisionPedido} className="bg-emerald-600 text-white font-bold px-4 py-2 rounded uppercase">Guardar</button>
+                    <button onClick={guardarYEnviarConfirmacionPedido} className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-4 py-2 rounded uppercase">Guardar y enviar para confirmar</button>
                   </div>
                 </div>
               </div>

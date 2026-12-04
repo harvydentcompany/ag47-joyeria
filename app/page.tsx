@@ -31,7 +31,7 @@ export default function TiendaPublica() {
     titulo: 'Colección Mayorista y Minorista',
     subtitulo: 'Especial de Temporada - Joyería en Plata 925',
     direcciones: ['Zona 10, Edificio Las Margaritas, Ciudad de Guatemala'],
-    telefonos: ['+502 5555-1234'],
+    telefonos: ['+502 3986-6459'],
     nosotrosTexto: 'En AG47 nos especializamos en la fabricación, distribución al por mayor y detal de exclusiva joyería en Plata 925.'
   });
 
@@ -41,7 +41,7 @@ export default function TiendaPublica() {
     { id: 3, nombre: 'Gargantillas', foto: 'https://images.unsplash.com/photo-1599643478518-a784e5dc4c8f?w=500' },
     { id: 4, nombre: 'Pulseras', foto: 'https://images.unsplash.com/photo-1611591475170-22c2a382c069?w=500' },
     { id: 5, nombre: 'Dijes & Medallas', foto: 'https://images.unsplash.com/photo-1535632066927-ab7c9ab60908?w=500' },
-    { id: 6, nombre: 'Cadenas', foto: 'https://images.unsplash.com/photo-1599643477877-530eb83abc8e?w=500' },
+    { id: 6, nombre: 'Cadenas', foto: 'https://images.unsplash.com/photo-1599643477877-530eb3abc8e?w=500' },
   ]);
 
   const [productos, setProductos] = useState<any[]>([]);
@@ -63,7 +63,7 @@ export default function TiendaPublica() {
           titulo: configData.datos.titulo || 'Colección Mayorista y Minorista',
           subtitulo: configData.datos.subtitulo || 'Especial de Temporada - Joyería en Plata 925',
           direcciones: configData.datos.direcciones || ['Zona 10, Edificio Las Margaritas, Ciudad de Guatemala'],
-          telefonos: configData.datos.telefonos || ['+502 5555-1234'],
+          telefonos: configData.datos.telefonos || ['+502 3986-6459'],
           nosotrosTexto: configData.datos.nosotrosTexto || 'En AG47 nos especializamos en la fabricación, distribución al por mayor y detal de exclusiva joyería en Plata 925.'
         });
       }
@@ -401,12 +401,24 @@ export default function TiendaPublica() {
     setVistaActual('confirmado');
   };
 
+  const obtenerWhatsAppTienda = () => {
+    const telefonoRaw = infoAdmin.telefonos?.[0] || '';
+    let soloDigitos = telefonoRaw.replace(/\D/g, '');
+
+    if (soloDigitos.length === 8) {
+      soloDigitos = `502${soloDigitos}`;
+    }
+
+    return soloDigitos || '50239866459';
+  };
+
   const enviarConfirmacionCliente = () => {
     let mensaje = `Hola AG47, mi nombre es *${datosEnvio.nombreCompleto}*.\n`;
     mensaje += `Acabo de realizar el pedido *#${numeroOrdenGenerado}* en la página web.\n\n`;
     mensaje += `Quedo a la espera de su confirmación de disponibilidad. ¡Muchas gracias!`;
 
-    const url = `https://wa.me/50255550101?text=${encodeURIComponent(mensaje)}`;
+    const numeroWhatsApp = obtenerWhatsAppTienda();
+    const url = `https://wa.me/${numeroWhatsApp}?text=${encodeURIComponent(mensaje)}`;
     window.open(url, '_blank');
   };
 
@@ -535,7 +547,7 @@ export default function TiendaPublica() {
         </div>
 
         <header className="bg-white/95 backdrop-blur-md sticky top-0 z-40 border-b border-[#ebd9c1] shadow-xs">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex items-center justify-between">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex items-center justify-between">
             
             {/* BOTÓN HAMBURGUESA PARA MÓVIL (IZQUIERDA) */}
             <div className="flex items-center space-x-3">
@@ -548,13 +560,17 @@ export default function TiendaPublica() {
               </button>
 
               <div className="flex items-center space-x-3 cursor-pointer" onClick={() => { setVistaActual('inicio'); setCategoriaFiltro('Todas'); setSoloLiquidacionFiltro(false); }}>
-                <div className="w-10 h-10 bg-[#f7f2e7] text-amber-700 font-serif font-black text-xl flex items-center justify-center rounded-lg border border-amber-300 overflow-hidden shrink-0 shadow-sm">
-                  {infoAdmin.logoUrl ? (
-                    <img src={infoAdmin.logoUrl} alt="Logo AG47" className="w-full h-full object-cover" />
-                  ) : (
+                {infoAdmin.logoUrl ? (
+                  <img
+                    src={infoAdmin.logoUrl}
+                    alt="Logo AG47"
+                    className="h-14 sm:h-16 w-auto max-w-[180px] object-contain shrink-0 select-none"
+                  />
+                ) : (
+                  <div className="w-12 h-12 bg-[#f7f2e7] text-amber-700 font-serif font-black text-xl flex items-center justify-center rounded-lg border border-amber-300 shrink-0 shadow-sm">
                     <span>AG</span>
-                  )}
-                </div>
+                  </div>
+                )}
                 <div>
                   <span className="font-serif font-bold text-xl sm:text-2xl tracking-tight text-zinc-900 block leading-none">AG47</span>
                   <span className="text-[9px] sm:text-[10px] uppercase font-mono tracking-widest text-amber-800 font-semibold">

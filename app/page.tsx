@@ -164,6 +164,14 @@ export default function TiendaPublica() {
     return prod.variantes.reduce((acc: number, v: any) => acc + (Number(v.stock) || 0), 0);
   };
 
+  const totalPiezasCatalogo = productos.reduce((acc: number, prod: any) => acc + calcularStockTotalProducto(prod), 0);
+
+  const calcularPiezasPorCategoria = (nombreCat: string) => {
+    return productos
+      .filter((p: any) => p.categoria === nombreCat)
+      .reduce((acc: number, prod: any) => acc + calcularStockTotalProducto(prod), 0);
+  };
+
   const estaEnCarrito = (productoId: number, varianteId?: string) => {
     if (varianteId) {
       return carrito.some(item => item.id === `${productoId}-${varianteId}`);
@@ -731,6 +739,7 @@ export default function TiendaPublica() {
                 {todasLasCategorias.slice(0, 6).map((cat) => {
                   const productoEnCategoria = productos.find(p => p.categoria === cat.nombre && p.fotos && p.fotos.length > 0);
                   const fotoDinamica = productoEnCategoria ? productoEnCategoria.fotos[0] : cat.foto;
+                  const totalPiezasCat = calcularPiezasPorCategoria(cat.nombre);
 
                   return (
                     <div key={cat.id} onClick={() => irACategoriaEspecifica(cat.nombre)} className="group bg-white p-3 rounded-xl border border-[#eadecd] hover:border-amber-500 cursor-pointer text-center transition">
@@ -738,6 +747,7 @@ export default function TiendaPublica() {
                         <img src={fotoDinamica} alt={cat.nombre} className="w-full h-full object-cover group-hover:scale-105 transition duration-500" />
                       </div>
                       <h3 className="font-serif font-bold text-xs uppercase text-zinc-800 group-hover:text-amber-700">{cat.nombre}</h3>
+                      <p className="text-[10px] font-mono text-amber-900 font-semibold mt-0.5">{totalPiezasCat} piezas</p>
                     </div>
                   );
                 })}
@@ -894,19 +904,22 @@ export default function TiendaPublica() {
           <section className="py-12 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="bg-white p-8 rounded-2xl border border-[#eadecd] shadow-xs mb-10 text-center">
               <h1 className="text-3xl font-serif font-bold text-zinc-900 uppercase tracking-wider">TODAS NUESTRAS CATEGORÍAS</h1>
+              <p className="text-xs font-mono text-amber-900 font-semibold mt-2">Total en catálogo: {totalPiezasCatalogo} piezas</p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
               {todasLasCategorias.map((cat) => {
                 const productoEnCategoria = productos.find(p => p.categoria === cat.nombre && p.fotos && p.fotos.length > 0);
                 const fotoDinamica = productoEnCategoria ? productoEnCategoria.fotos[0] : cat.foto;
+                const totalPiezasCat = calcularPiezasPorCategoria(cat.nombre);
 
                 return (
                   <div key={cat.id} onClick={() => irACategoriaEspecifica(cat.nombre)} className="group bg-white rounded-2xl border border-[#eadecd] overflow-hidden cursor-pointer hover:border-amber-500 transition shadow-xs">
                     <div className="aspect-4/3 overflow-hidden bg-[#f7f2e8]">
                       <img src={fotoDinamica} alt={cat.nombre} className="w-full h-full object-cover group-hover:scale-105 transition duration-500" />
                     </div>
-                    <div className="p-5 text-center">
+                    <div className="p-5 text-center space-y-1">
                       <h3 className="font-serif font-bold text-base text-zinc-900 uppercase tracking-wider group-hover:text-amber-800">{cat.nombre}</h3>
+                      <p className="text-xs font-mono text-amber-900 font-semibold">{totalPiezasCat} piezas</p>
                     </div>
                   </div>
                 );
@@ -925,6 +938,11 @@ export default function TiendaPublica() {
                     ? (esMayorista ? 'Liquidación Mayoristas' : 'Ofertas y Liquidación Público')
                     : (categoriaFiltro === 'Todas' ? 'Todos los Productos' : `Categoría: ${categoriaFiltro}`)}
                 </h2>
+                <p className="text-xs font-mono text-amber-900 font-semibold mt-1">
+                  {categoriaFiltro === 'Todas'
+                    ? `Total de piezas en catálogo: ${totalPiezasCatalogo}`
+                    : `Total de piezas en ${categoriaFiltro}: ${calcularPiezasPorCategoria(categoriaFiltro)}`}
+                </p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -937,9 +955,13 @@ export default function TiendaPublica() {
                 >
                   {esMayorista ? '🔥 Liquidación Mayorista' : '🔥 Ofertas / Liquidación'}
                 </button>
-                <button onClick={() => setCategoriaFiltro('Todas')} className={`px-4 py-1.5 rounded-full text-xs font-bold transition ${categoriaFiltro === 'Todas' ? 'bg-amber-800 text-white' : 'bg-[#f4ebd9] text-zinc-700'}`}>Todas</button>
+                <button onClick={() => setCategoriaFiltro('Todas')} className={`px-4 py-1.5 rounded-full text-xs font-bold transition ${categoriaFiltro === 'Todas' ? 'bg-amber-800 text-white' : 'bg-[#f4ebd9] text-zinc-700'}`}>
+                  Todas ({totalPiezasCatalogo})
+                </button>
                 {todasLasCategorias.map((c) => (
-                  <button key={c.id} onClick={() => setCategoriaFiltro(c.nombre)} className={`px-4 py-1.5 rounded-full text-xs font-bold transition ${categoriaFiltro === c.nombre ? 'bg-amber-800 text-white' : 'bg-[#f4ebd9] text-zinc-700'}`}>{c.nombre}</button>
+                  <button key={c.id} onClick={() => setCategoriaFiltro(c.nombre)} className={`px-4 py-1.5 rounded-full text-xs font-bold transition ${categoriaFiltro === c.nombre ? 'bg-amber-800 text-white' : 'bg-[#f4ebd9] text-zinc-700'}`}>
+                    {c.nombre} ({calcularPiezasPorCategoria(c.nombre)})
+                  </button>
                 ))}
               </div>
             </div>

@@ -164,12 +164,10 @@ export default function TiendaPublica() {
     return prod.variantes.reduce((acc: number, v: any) => acc + (Number(v.stock) || 0), 0);
   };
 
-  const totalPiezasCatalogo = productos.reduce((acc: number, prod: any) => acc + calcularStockTotalProducto(prod), 0);
+  const totalDisenosCatalogo = productos.length;
 
-  const calcularPiezasPorCategoria = (nombreCat: string) => {
-    return productos
-      .filter((p: any) => p.categoria === nombreCat)
-      .reduce((acc: number, prod: any) => acc + calcularStockTotalProducto(prod), 0);
+  const calcularDisenosPorCategoria = (nombreCat: string) => {
+    return productos.filter((p: any) => p.categoria === nombreCat).length;
   };
 
   const estaEnCarrito = (productoId: number, varianteId?: string) => {
@@ -739,7 +737,6 @@ export default function TiendaPublica() {
                 {todasLasCategorias.slice(0, 6).map((cat) => {
                   const productoEnCategoria = productos.find(p => p.categoria === cat.nombre && p.fotos && p.fotos.length > 0);
                   const fotoDinamica = productoEnCategoria ? productoEnCategoria.fotos[0] : cat.foto;
-                  const totalPiezasCat = calcularPiezasPorCategoria(cat.nombre);
 
                   return (
                     <div key={cat.id} onClick={() => irACategoriaEspecifica(cat.nombre)} className="group bg-white p-3 rounded-xl border border-[#eadecd] hover:border-amber-500 cursor-pointer text-center transition">
@@ -747,7 +744,6 @@ export default function TiendaPublica() {
                         <img src={fotoDinamica} alt={cat.nombre} className="w-full h-full object-cover group-hover:scale-105 transition duration-500" />
                       </div>
                       <h3 className="font-serif font-bold text-xs uppercase text-zinc-800 group-hover:text-amber-700">{cat.nombre}</h3>
-                      <p className="text-[10px] font-mono text-amber-900 font-semibold mt-0.5">{totalPiezasCat} piezas</p>
                     </div>
                   );
                 })}
@@ -904,22 +900,19 @@ export default function TiendaPublica() {
           <section className="py-12 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="bg-white p-8 rounded-2xl border border-[#eadecd] shadow-xs mb-10 text-center">
               <h1 className="text-3xl font-serif font-bold text-zinc-900 uppercase tracking-wider">TODAS NUESTRAS CATEGORÍAS</h1>
-              <p className="text-xs font-mono text-amber-900 font-semibold mt-2">Total en catálogo: {totalPiezasCatalogo} piezas</p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
               {todasLasCategorias.map((cat) => {
                 const productoEnCategoria = productos.find(p => p.categoria === cat.nombre && p.fotos && p.fotos.length > 0);
                 const fotoDinamica = productoEnCategoria ? productoEnCategoria.fotos[0] : cat.foto;
-                const totalPiezasCat = calcularPiezasPorCategoria(cat.nombre);
 
                 return (
                   <div key={cat.id} onClick={() => irACategoriaEspecifica(cat.nombre)} className="group bg-white rounded-2xl border border-[#eadecd] overflow-hidden cursor-pointer hover:border-amber-500 transition shadow-xs">
                     <div className="aspect-4/3 overflow-hidden bg-[#f7f2e8]">
                       <img src={fotoDinamica} alt={cat.nombre} className="w-full h-full object-cover group-hover:scale-105 transition duration-500" />
                     </div>
-                    <div className="p-5 text-center space-y-1">
+                    <div className="p-5 text-center">
                       <h3 className="font-serif font-bold text-base text-zinc-900 uppercase tracking-wider group-hover:text-amber-800">{cat.nombre}</h3>
-                      <p className="text-xs font-mono text-amber-900 font-semibold">{totalPiezasCat} piezas</p>
                     </div>
                   </div>
                 );
@@ -930,7 +923,7 @@ export default function TiendaPublica() {
 
         {vistaActual === 'catalogo' && (
           <section className="py-12 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="flex flex-col md:flex-row justify-between items-center mb-8 border-b border-[#ebd9c1] pb-6 gap-4">
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 border-b border-[#ebd9c1] pb-6 gap-4">
               <div>
                 <span className="text-xs font-mono text-amber-800 uppercase font-bold">Catálogo de Joyería</span>
                 <h2 className="text-2xl font-serif uppercase tracking-widest text-zinc-900 font-bold">
@@ -938,33 +931,36 @@ export default function TiendaPublica() {
                     ? (esMayorista ? 'Liquidación Mayoristas' : 'Ofertas y Liquidación Público')
                     : (categoriaFiltro === 'Todas' ? 'Todos los Productos' : `Categoría: ${categoriaFiltro}`)}
                 </h2>
-                <p className="text-xs font-mono text-amber-900 font-semibold mt-1">
-                  {categoriaFiltro === 'Todas'
-                    ? `Total de piezas en catálogo: ${totalPiezasCatalogo}`
-                    : `Total de piezas en ${categoriaFiltro}: ${calcularPiezasPorCategoria(categoriaFiltro)}`}
-                </p>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  onClick={() => setSoloLiquidacionFiltro(!soloLiquidacionFiltro)}
-                  className={`px-4 py-1.5 rounded-full text-xs font-bold transition border ${
-                    soloLiquidacionFiltro
-                      ? 'bg-rose-600 text-white border-rose-700'
-                      : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
-                  }`}
-                >
-                  {esMayorista ? '🔥 Liquidación Mayorista' : '🔥 Ofertas / Liquidación'}
-                </button>
-                <button onClick={() => setCategoriaFiltro('Todas')} className={`px-4 py-1.5 rounded-full text-xs font-bold transition ${categoriaFiltro === 'Todas' ? 'bg-amber-800 text-white' : 'bg-[#f4ebd9] text-zinc-700'}`}>
-                  Todas ({totalPiezasCatalogo})
-                </button>
-                {todasLasCategorias.map((c) => (
-                  <button key={c.id} onClick={() => setCategoriaFiltro(c.nombre)} className={`px-4 py-1.5 rounded-full text-xs font-bold transition ${categoriaFiltro === c.nombre ? 'bg-amber-800 text-white' : 'bg-[#f4ebd9] text-zinc-700'}`}>
-                    {c.nombre} ({calcularPiezasPorCategoria(c.nombre)})
-                  </button>
-                ))}
+
+              <div className="bg-white border border-[#e5d8c3] rounded-lg px-3.5 py-2 text-xs font-mono text-zinc-700 shadow-2xs shrink-0">
+                Total de resultados:{' '}
+                <strong className="text-amber-900">
+                  {categoriaFiltro === 'Todas' && !busqueda.trim() && !soloLiquidacionFiltro
+                    ? totalDisenosCatalogo
+                    : productosFiltrados.length}{' '}
+                  diseños
+                </strong>
               </div>
             </div>
+
+            <div className="flex flex-wrap gap-2 mb-8">
+              <button
+                onClick={() => setSoloLiquidacionFiltro(!soloLiquidacionFiltro)}
+                className={`px-4 py-1.5 rounded-full text-xs font-bold transition border ${
+                  soloLiquidacionFiltro
+                    ? 'bg-rose-600 text-white border-rose-700'
+                    : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                }`}
+              >
+                {esMayorista ? '🔥 Liquidación Mayorista' : '🔥 Ofertas / Liquidación'}
+              </button>
+              <button onClick={() => setCategoriaFiltro('Todas')} className={`px-4 py-1.5 rounded-full text-xs font-bold transition ${categoriaFiltro === 'Todas' ? 'bg-amber-800 text-white' : 'bg-[#f4ebd9] text-zinc-700'}`}>Todas</button>
+              {todasLasCategorias.map((c) => (
+                <button key={c.id} onClick={() => setCategoriaFiltro(c.nombre)} className={`px-4 py-1.5 rounded-full text-xs font-bold transition ${categoriaFiltro === c.nombre ? 'bg-amber-800 text-white' : 'bg-[#f4ebd9] text-zinc-700'}`}>{c.nombre}</button>
+              ))}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-6">
               {productosFiltrados.map((prod) => {
                 const infoLiq = obtenerInfoLiquidacion(prod, prod.variantes?.[0]);

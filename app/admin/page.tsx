@@ -893,6 +893,14 @@ function AdminDashboard() {
     return p.variantes.reduce((acc: number, v: any) => acc + Number(v.stock || 0), 0);
   };
 
+  const totalDisenosAdmin = productos.length;
+  const totalPiezasAdmin = productos.reduce((total: number, prod: any) => {
+    if (Array.isArray(prod.variantes) && prod.variantes.length > 0) {
+      return total + prod.variantes.reduce((acc: number, v: any) => acc + (Number(v.stock) || 0), 0);
+    }
+    return total + (Number(prod.stock) || 0);
+  }, 0);
+
   const elegirVarianteConPrioridad = (variantes: any[], idxCoincidente = 0) => {
     const lista = Array.isArray(variantes) && variantes.length > 0
       ? variantes
@@ -2701,6 +2709,14 @@ function AdminDashboard() {
               <div>
                 <h2 className="text-xl font-bold font-serif text-amber-400">Inventario Sincronizado en Supabase</h2>
                 <p className="text-xs text-slate-400">Las piezas creadas aquí se guardan de forma permanente en la nube para el Admin y el POS.</p>
+                <div className="flex flex-wrap items-center gap-3 mt-2 text-xs font-mono">
+                  <span className="bg-slate-900 border border-slate-800 px-3 py-1 rounded-lg text-slate-300">
+                    Total de diseños: <strong className="text-white">{totalDisenosAdmin}</strong>
+                  </span>
+                  <span className="bg-slate-900 border border-slate-800 px-3 py-1 rounded-lg text-slate-300">
+                    Total de piezas: <strong className="text-amber-400">{totalPiezasAdmin}</strong>
+                  </span>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">

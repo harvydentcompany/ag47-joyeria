@@ -122,7 +122,7 @@ function AdminDashboard() {
     if (categoriasBase.length <= 1) {
       return alert('Debes mantener al menos una categoría.');
     }
-    if (confirm(`¿Estás seguro de eliminar la categoría "${catAEliminar}"?`)) {
+    if (confirm(`¿Estás seguro de eliminar la categoría "${catAEliminar}"? (Tus piezas NO se eliminarán)`)) {
       const { error } = await supabase.from('categorias').delete().eq('nombre', catAEliminar);
       if (error) {
         alert('Error al eliminar en Supabase: ' + error.message);
@@ -132,7 +132,7 @@ function AdminDashboard() {
       const actualizadas = categoriasBase.filter((c: string) => c !== catAEliminar);
       setCategoriasBase(actualizadas);
       localStorage.setItem('ag47_categorias_admin', JSON.stringify(actualizadas));
-      alert('Categoría eliminada correctamente.');
+      alert('Categoría eliminada correctamente. Todas tus piezas se conservan intactas.');
     }
   };
 
@@ -141,13 +141,12 @@ function AdminDashboard() {
     if (!nombreNuevo) return;
     const catAntigua = categoriasBase[indexOriginal];
 
-    await supabase.from('categorias').delete().eq('nombre', catAntigua);
-    const { error } = await supabase.from('categorias').insert([{ nombre: nombreNuevo }]);
-
-    if (error) {
-      alert('Error al actualizar categoría en Supabase: ' + error.message);
+    const { error: errInsert } = await supabase.from('categorias').insert([{ nombre: nombreNuevo }]);
+    if (errInsert) {
+      alert('Error al actualizar categoría en Supabase: ' + errInsert.message);
       return;
     }
+    await supabase.from('categorias').delete().eq('nombre', catAntigua);
 
     const actualizadas = [...categoriasBase];
     actualizadas[indexOriginal] = nombreNuevo;
@@ -470,12 +469,20 @@ function AdminDashboard() {
   const [busquedaProducto, setBusquedaProducto] = useState('');
   const [editandoProductoId, setEditandoProductoId] = useState<number | null>(null);
 
-  const [productos, setProductos] = useState<any[]>([]);
+  const [productos, setProductos] = useState<any[]>(() => {
+    if (typeof window !== 'undefined') {
+      const guardados = localStorage.getItem('ag47_inventario_admin');
+      if (guardados) {
+        try {
+          const parsed = JSON.parse(guardados);
+          if (Array.isArray(parsed)) return parsed;
+        } catch (e) {}
+      }
+    }
+    return [];
+  });
 
   // ESTADOS PARA VERIFICACIÓN DE INVENTARIO:
-  // 1) Escaneado Pendiente de Guardar (persistido en localStorage para no perderlo si recargas tras un error)
-  // 2) Escaneado en Esta Sesión (historial de la sesión actual)
-  // 3) Piezas Sin Escanear (pendientes con stock que aún no están en pendiente de guardar)
   type RegistroVerificacion = {
     productoId: number;
     varianteIdx: number;
@@ -508,7 +515,7 @@ function AdminDashboard() {
   const [categoriaSinEscanear, setCategoriaSinEscanear] = useState('Todas');
   const inputEscaneoRef = useRef<HTMLInputElement | null>(null);
 
-  // ESTADOS PARA LIQUIDACIÓN & OFERTAS (SEPARADO MAYORISTAS Y PÚBLICO, SIN MOVER DE CATEGORÍA)
+  // ESTADOS PARA LIQUIDACIÓN & OFERTAS
   type ConfigLiquidacionProducto = {
     activo: boolean;
     bannerTexto: string;
@@ -565,6 +572,17 @@ function AdminDashboard() {
 
   useEffect(() => {
     const cargarProductosSupabase = async () => {
+      let localesPrevios: any[] = [];
+      if (typeof window !== 'undefined') {
+        const guardados = localStorage.getItem('ag47_inventario_admin');
+        if (guardados) {
+          try {
+            const parsed = JSON.parse(guardados);
+            if (Array.isArray(parsed)) localesPrevios = parsed;
+          } catch (e) {}
+        }
+      }
+
       const { data, error } = await supabase.from('productos').select('*');
       if (!error && data && data.length > 0) {
         const mapeados = data.map((p: any) => ({
@@ -582,13 +600,15 @@ function AdminDashboard() {
           variantes: p.variantes || [],
           liquidacion: p.liquidacion || null
         }));
-        setProductos(mapeados);
-        localStorage.setItem('ag47_inventario_admin', JSON.stringify(mapeados));
-      } else {
-        const guardados = localStorage.getItem('ag47_inventario_admin');
-        if (guardados) {
-          try { setProductos(JSON.parse(guardados)); } catch(e) {}
-        }
+
+        const idsSupabase = new Set(mapeados.map((item: any) => String(item.id)));
+        const soloLocalesNoSubidos = localesPrevios.filter((localItem: any) => !idsSupabase.has(String(localItem.id)));
+        const combinados = [...soloLocalesNoSubidos, ...mapeados];
+
+        setProductos(combinados);
+        localStorage.setItem('ag47_inventario_admin', JSON.stringify(combinados));
+      } else if (localesPrevios.length > 0) {
+        setProductos(localesPrevios);
       }
     };
     cargarProductosSupabase();
@@ -1517,62 +1537,70 @@ function AdminDashboard() {
       return alert('Por favor ingresa un precio de pieza mayorista válido.');
     }
 
-    const productoIdFinal = editandoProductoId !== null ? editandoProductoId : Date.now();
+    const idsExistentes = new Set(productos.map((p: any) => Number(p.id)));
+    let productoIdFinal = editandoProductoId !== null ? editandoProductoId : Date.now() + Math.floor(Math.random() * 900);
+    if (editandoProductoId === null) {
+      while (idsExistentes.has(productoIdFinal)) {
+        productoIdFinal += 1;
+      }
+    }
+
     const productoPrevio = editandoProductoId !== null ? productos.find((p: any) => p.id === editandoProductoId) : null;
     const liquidacionConservada = productoPrevio?.liquidacion || null;
 
-    const productoObj = { 
+    const productoLocalMapeado = {
       id: productoIdFinal,
-      sku: nuevoProd.sku,
-      barcode: nuevoProd.barcode || '',
-      nombre: nuevoProd.nombre,
+      sku: nuevoProd.sku.trim(),
+      barcode: (nuevoProd.barcode || '').trim(),
+      nombre: nuevoProd.nombre.trim(),
       categoria: nuevoProd.categoria,
-      color: nuevoProd.color || '',
+      color: (nuevoProd.color || '').trim(),
       bano: nuevoProd.bano || 'Sin baño',
-      precio_minorista: Number(nuevoProd.precioMinorista),
-      tipo_precio_mayorista: nuevoProd.tipoPrecioMayorista,
-      precio_pieza_mayorista: nuevoProd.tipoPrecioMayorista === 'pieza' ? Number(nuevoProd.precioPiezaMayorista) : 0,
+      precioMinorista: Number(nuevoProd.precioMinorista),
+      tipoPrecioMayorista: nuevoProd.tipoPrecioMayorista,
+      precioPiezaMayorista: nuevoProd.tipoPrecioMayorista === 'pieza' ? Number(nuevoProd.precioPiezaMayorista) : 0,
       fotos: nuevoProd.fotos,
       variantes: nuevoProd.variantes,
       liquidacion: liquidacionConservada
     };
 
+    const listaActualizadaLocal = editandoProductoId !== null
+      ? productos.map((p: any) => p.id === editandoProductoId ? productoLocalMapeado : p)
+      : [productoLocalMapeado, ...productos];
+
+    setProductos(listaActualizadaLocal);
+    localStorage.setItem('ag47_inventario_admin', JSON.stringify(listaActualizadaLocal));
+
+    const productoObj = {
+      id: productoIdFinal,
+      sku: productoLocalMapeado.sku,
+      barcode: productoLocalMapeado.barcode,
+      nombre: productoLocalMapeado.nombre,
+      categoria: productoLocalMapeado.categoria,
+      color: productoLocalMapeado.color,
+      bano: productoLocalMapeado.bano,
+      precio_minorista: productoLocalMapeado.precioMinorista,
+      tipo_precio_mayorista: productoLocalMapeado.tipoPrecioMayorista,
+      precio_pieza_mayorista: productoLocalMapeado.precioPiezaMayorista,
+      fotos: productoLocalMapeado.fotos,
+      variantes: productoLocalMapeado.variantes,
+      liquidacion: productoLocalMapeado.liquidacion
+    };
+
     const { error } = await supabase.from('productos').upsert([productoObj]);
 
     if (error) {
-      alert('Error al guardar en Supabase: ' + error.message);
-      return;
-    }
-
-    const productoLocalMapeado = {
-      id: productoObj.id,
-      sku: productoObj.sku,
-      barcode: productoObj.barcode,
-      nombre: productoObj.nombre,
-      categoria: productoObj.categoria,
-      color: productoObj.color,
-      bano: productoObj.bano,
-      precioMinorista: productoObj.precio_minorista,
-      tipoPrecioMayorista: productoObj.tipo_precio_mayorista,
-      precioPiezaMayorista: productoObj.precio_pieza_mayorista,
-      fotos: productoObj.fotos,
-      variantes: productoObj.variantes,
-      liquidacion: productoObj.liquidacion
-    };
-
-    if (editandoProductoId !== null) {
-      const actualizados = productos.map((p: any) => p.id === editandoProductoId ? productoLocalMapeado : p);
-      setProductos(actualizados);
-      localStorage.setItem('ag47_inventario_admin', JSON.stringify(actualizados));
-      setEditandoProductoId(null);
+      alert('La pieza quedó guardada localmente y no se perdió, pero hubo un aviso al sincronizar con Supabase: ' + error.message);
+    } else if (editandoProductoId !== null) {
       alert('¡Joya actualizada y sincronizada en Supabase!');
     } else {
-      const nuevosProductos = [productoLocalMapeado, ...productos];
-      setProductos(nuevosProductos);
-      localStorage.setItem('ag47_inventario_admin', JSON.stringify(nuevosProductos));
       alert('¡Joya guardada y sincronizada exitosamente en Supabase!');
     }
-    
+
+    if (editandoProductoId !== null) {
+      setEditandoProductoId(null);
+    }
+
     setNuevoProd({ 
       sku: '', 
       barcode: '', 
@@ -1589,7 +1617,8 @@ function AdminDashboard() {
   };
 
   const eliminarProducto = async (id: number) => {
-    if (confirm('¿Estás seguro de eliminar este producto del inventario?')) {
+    const prodObjetivo = productos.find((p: any) => p.id === id);
+    if (confirm(`¿Estás seguro de eliminar permanentemente "${prodObjetivo?.nombre || 'esta joya'}" del inventario y Supabase?`)) {
       const { error } = await supabase.from('productos').delete().eq('id', id);
       if (error) {
         alert('Error al eliminar en Supabase: ' + error.message);

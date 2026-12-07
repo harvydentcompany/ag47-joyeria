@@ -505,6 +505,12 @@ function AdminDashboard() {
     return [];
   });
 
+  // Ref para que la suscripción realtime de pedidos lea siempre el inventario y pedidos más recientes
+  const productosRef = useRef<any[]>(productos);
+  useEffect(() => {
+    productosRef.current = productos;
+  }, [productos]);
+
   type RegistroVerificacion = {
     productoId: number;
     varianteIdx: number;
@@ -1238,13 +1244,16 @@ function AdminDashboard() {
   };
 
   // =========================================================================
-  // PEDIDOS: SIN DATOS QUEMADOS, NOTIFICACIÓN EN TIEMPO REAL, APROBACIÓN Y BAJA DE STOCK
+  // PEDIDOS: SIN DATOS QUEMADOS, NOTIFICACIÓN EN TIEMPO REAL, APROBACIÓN DEL CLIENTE Y BAJA DE STOCK
   // =========================================================================
   const [filtroEstadoPedido, setFiltroEstadoPedido] = useState('Todos');
   const [alertaNuevoPedido, setAlertaNuevoPedido] = useState<string | null>(null);
   const [sonidoAlertaActivo, setSonidoAlertaActivo] = useState(true);
   const idsPorRevisarVistosRef = useRef<Set<string>>(new Set());
+  const idsAprobadosClienteVistosRef = useRef<Set<string>>(new Set());
   const cargaInicialPedidosRef = useRef<boolean>(true);
+  const pedidosRef = useRef<any[]>([]);
+  const procesandoAprobacionIdsRef = useRef<Set<string>>(new Set());
 
   const [pedidos, setPedidos] = useState<any[]>(() => {
     if (typeof window !== 'undefined') {
@@ -1259,7 +1268,24 @@ function AdminDashboard() {
     return [];
   });
 
-  const reproducirSonidoNotificacion = () => {
+  useEffect(() => {
+    pedidosRef.current = pedidos;
+  }, [pedidos]);
+
+  const esEstadoAprobadoPorCliente = (estadoRaw?: string) => {
+    const est = String(estadoRaw || '').trim().toLowerCase();
+    return (
+      est === 'aprobado' ||
+      est === 'aprobado por cliente' ||
+      est === 'aprobado cliente' ||
+      est === 'cliente aprobó' ||
+      est === 'cliente aprobo' ||
+      est === 'confirmado por cliente' ||
+      est === 'confirmado'
+    );
+  };
+
+  const reproducirSonidoNotificacion = (tipo: 'nuevo' | 'aprobado' = 'nuevo') => {
     if (!sonidoAlertaActivo || typeof window === 'undefined') return;
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
@@ -1268,115 +1294,35 @@ function AdminDashboard() {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(880, ctx.currentTime);
-      gain.gain.setValueAtTime(0.08, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+      osc.frequency.setValueAtTime(tipo === 'aprobado' ? 1046.5 : 880, ctx.currentTime);
+      if (tipo === 'aprobado') {
+        osc.frequency.setValueAtTime(1318.5, ctx.currentTime + 0.14);
+      }
+      gain.gain.setValueAtTime(0.09, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.38);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start();
-      osc.stop(ctx.currentTime + 0.35);
+      osc.stop(ctx.currentTime + 0.38);
     } catch (_) {}
   };
 
-  const normalizarPedido = (p: any) => ({
-    ...p,
-    estado: p?.estado || 'Pendiente de revisar',
-    items: Array.isArray(p?.items) ? p.items : [],
-    inventarioDescontado: Boolean(p?.inventarioDescontado ?? p?.inventario_descontado ?? false)
-  });
-
-  useEffect(() => {
-    const cargarPedidosSupabase = async () => {
-      const { data, error } = await supabase
-        .from('pedidos')
-        .select('*')
-        .order('id', { ascending: false });
-
-      if (!error && Array.isArray(data)) {
-        const mapeados = data.map(normalizarPedido);
-        setPedidos(mapeados);
-        guardarEnLocalSeguro('ag47_pedidos_admin', mapeados);
-
-        const porRevisar = mapeados.filter((p: any) => p.estado === 'Pendiente de revisar');
-        porRevisar.forEach((p: any) => idsPorRevisarVistosRef.current.add(String(p.id)));
-        if (porRevisar.length > 0 && cargaInicialPedidosRef.current) {
-          setAlertaNuevoPedido(
-            `Tienes ${porRevisar.length} pedido(s) pendiente(s) de revisar.`
-          );
-        }
-        cargaInicialPedidosRef.current = false;
-      } else {
-        cargaInicialPedidosRef.current = false;
-      }
+  const normalizarPedido = (p: any) => {
+    const aprobadoCliente = esEstadoAprobadoPorCliente(p?.estado);
+    return {
+      ...p,
+      estado: aprobadoCliente ? 'Aprobado' : (p?.estado || 'Pendiente de revisar'),
+      items: Array.isArray(p?.items) ? p.items : [],
+      inventarioDescontado: Boolean(p?.inventarioDescontado ?? p?.inventario_descontado ?? false)
     };
-
-    cargarPedidosSupabase();
-
-    const canal = supabase
-      .channel('pedidos_admin_realtime')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'pedidos' },
-        (payload: any) => {
-          if (payload.eventType === 'INSERT' && payload.new) {
-            const nuevo = normalizarPedido(payload.new);
-            setPedidos((prev: any[]) => {
-              const sinDup = prev.filter((item: any) => String(item.id) !== String(nuevo.id));
-              const actualizada = [nuevo, ...sinDup];
-              guardarEnLocalSeguro('ag47_pedidos_admin', actualizada);
-              return actualizada;
-            });
-            if (nuevo.estado === 'Pendiente de revisar' && !idsPorRevisarVistosRef.current.has(String(nuevo.id))) {
-              idsPorRevisarVistosRef.current.add(String(nuevo.id));
-              setAlertaNuevoPedido(`¡Nuevo pedido #${nuevo.id} de ${nuevo.cliente || 'Cliente'} pendiente de revisar!`);
-              reproducirSonidoNotificacion();
-            }
-          } else if (payload.eventType === 'UPDATE' && payload.new) {
-            const editado = normalizarPedido(payload.new);
-            setPedidos((prev: any[]) => {
-              const actualizada = prev.map((item: any) =>
-                String(item.id) === String(editado.id) ? editado : item
-              );
-              guardarEnLocalSeguro('ag47_pedidos_admin', actualizada);
-              return actualizada;
-            });
-          } else if (payload.eventType === 'DELETE' && payload.old) {
-            setPedidos((prev: any[]) => {
-              const actualizada = prev.filter((item: any) => String(item.id) !== String(payload.old.id));
-              guardarEnLocalSeguro('ag47_pedidos_admin', actualizada);
-              return actualizada;
-            });
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(canal);
-    };
-  }, []);
-
-  useEffect(() => {
-    guardarEnLocalSeguro('ag47_pedidos_admin', pedidos);
-    const sinVer = pedidos.filter(
-      (p: any) => p.estado === 'Pendiente de revisar' && !idsPorRevisarVistosRef.current.has(String(p.id))
-    );
-    if (sinVer.length > 0 && !cargaInicialPedidosRef.current) {
-      sinVer.forEach((p: any) => idsPorRevisarVistosRef.current.add(String(p.id)));
-      const ultimo = sinVer[0];
-      setAlertaNuevoPedido(`¡Nuevo pedido #${ultimo.id} de ${ultimo.cliente || 'Cliente'} pendiente de revisar!`);
-      reproducirSonidoNotificacion();
-    }
-  }, [pedidos]);
-
-  const cantidadPedidosPorRevisar = pedidos.filter((p: any) => p.estado === 'Pendiente de revisar').length;
-  const cantidadPorConfirmarCliente = pedidos.filter((p: any) => p.estado === 'Por confirmar cambios').length;
+  };
 
   const aplicarAjusteInventarioPorPedido = async (itemsPedido: any[], modo: 'descontar' | 'reintegrar') => {
-    if (!Array.isArray(itemsPedido) || itemsPedido.length === 0) return;
+    if (!Array.isArray(itemsPedido) || itemsPedido.length === 0) return false;
 
+    const baseProductos = productosRef.current;
     const productosAfectados = new Map<string, any>();
-    const listaActualizada = productos.map((prod: any) => {
+    const listaActualizada = baseProductos.map((prod: any) => {
       let tocado = false;
       const vars = Array.isArray(prod.variantes) ? [...prod.variantes] : [];
 
@@ -1420,9 +1366,10 @@ function AdminDashboard() {
       return prodActualizado;
     });
 
-    if (productosAfectados.size === 0) return;
+    if (productosAfectados.size === 0) return false;
 
     setProductos(listaActualizada);
+    productosRef.current = listaActualizada;
     guardarEnLocalSeguro('ag47_inventario_admin', listaActualizada);
 
     const payloads = Array.from(productosAfectados.values()).map((p: any) => ({
@@ -1442,11 +1389,184 @@ function AdminDashboard() {
     }));
 
     await enviarUpsertPorLotes('productos', payloads);
+    return true;
   };
+
+  // Procesa automáticamente cuando el cliente aprueba el pedido desde su usuario en Supabase
+  const sincronizarAprobacionClienteAutomatica = async (pedidoEntrante: any, esCargaInicial = false) => {
+    const idStr = String(pedidoEntrante.id);
+    const yaDescontado = Boolean(pedidoEntrante.inventarioDescontado);
+    const yaVisto = idsAprobadosClienteVistosRef.current.has(idStr);
+
+    if (procesandoAprobacionIdsRef.current.has(idStr)) {
+      return pedidoEntrante;
+    }
+
+    if (!yaDescontado && !yaVisto) {
+      procesandoAprobacionIdsRef.current.add(idStr);
+      idsAprobadosClienteVistosRef.current.add(idStr);
+      try {
+        await aplicarAjusteInventarioPorPedido(pedidoEntrante.items || [], 'descontar');
+        const pedidoMarcado = {
+          ...pedidoEntrante,
+          estado: 'Aprobado',
+          inventarioDescontado: true
+        };
+
+        try {
+          await supabase
+            .from('pedidos')
+            .update({
+              estado: 'Aprobado',
+              inventarioDescontado: true,
+              inventario_descontado: true
+            })
+            .eq('id', pedidoEntrante.id);
+        } catch (_) {}
+
+        setAlertaNuevoPedido(
+          `¡El cliente ${pedidoMarcado.cliente || ''} aprobó el pedido #${pedidoMarcado.id}! Se dio de baja el inventario automáticamente y ya puedes pasarlo a Empacando.`
+        );
+        if (!esCargaInicial) {
+          reproducirSonidoNotificacion('aprobado');
+        }
+        return pedidoMarcado;
+      } finally {
+        procesandoAprobacionIdsRef.current.delete(idStr);
+      }
+    } else if (!yaVisto) {
+      idsAprobadosClienteVistosRef.current.add(idStr);
+      if (!esCargaInicial) {
+        setAlertaNuevoPedido(
+          `¡El cliente ${pedidoEntrante.cliente || ''} aprobó el pedido #${pedidoEntrante.id}! Listo para pasar a Empacando.`
+        );
+        reproducirSonidoNotificacion('aprobado');
+      }
+    }
+
+    return pedidoEntrante;
+  };
+
+  useEffect(() => {
+    const cargarPedidosSupabase = async () => {
+      const { data, error } = await supabase
+        .from('pedidos')
+        .select('*')
+        .order('id', { ascending: false });
+
+      if (!error && Array.isArray(data)) {
+        const mapeados: any[] = [];
+        for (const raw of data) {
+          const norm = normalizarPedido(raw);
+          if (esEstadoAprobadoPorCliente(raw?.estado) && !norm.inventarioDescontado) {
+            const procesado = await sincronizarAprobacionClienteAutomatica(norm, true);
+            mapeados.push(procesado);
+          } else {
+            if (norm.estado === 'Aprobado') {
+              idsAprobadosClienteVistosRef.current.add(String(norm.id));
+            }
+            mapeados.push(norm);
+          }
+        }
+
+        setPedidos(mapeados);
+        pedidosRef.current = mapeados;
+        guardarEnLocalSeguro('ag47_pedidos_admin', mapeados);
+
+        const porRevisar = mapeados.filter((p: any) => p.estado === 'Pendiente de revisar');
+        porRevisar.forEach((p: any) => idsPorRevisarVistosRef.current.add(String(p.id)));
+        if (porRevisar.length > 0 && cargaInicialPedidosRef.current) {
+          setAlertaNuevoPedido(
+            `Tienes ${porRevisar.length} pedido(s) pendiente(s) de revisar.`
+          );
+        }
+        cargaInicialPedidosRef.current = false;
+      } else {
+        cargaInicialPedidosRef.current = false;
+      }
+    };
+
+    cargarPedidosSupabase();
+
+    const canal = supabase
+      .channel('pedidos_admin_realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'pedidos' },
+        async (payload: any) => {
+          if (payload.eventType === 'INSERT' && payload.new) {
+            let nuevo = normalizarPedido(payload.new);
+            if (esEstadoAprobadoPorCliente(payload.new?.estado)) {
+              nuevo = await sincronizarAprobacionClienteAutomatica(nuevo, false);
+            }
+            setPedidos((prev: any[]) => {
+              const sinDup = prev.filter((item: any) => String(item.id) !== String(nuevo.id));
+              const actualizada = [nuevo, ...sinDup];
+              pedidosRef.current = actualizada;
+              guardarEnLocalSeguro('ag47_pedidos_admin', actualizada);
+              return actualizada;
+            });
+            if (nuevo.estado === 'Pendiente de revisar' && !idsPorRevisarVistosRef.current.has(String(nuevo.id))) {
+              idsPorRevisarVistosRef.current.add(String(nuevo.id));
+              setAlertaNuevoPedido(`¡Nuevo pedido #${nuevo.id} de ${nuevo.cliente || 'Cliente'} pendiente de revisar!`);
+              reproducirSonidoNotificacion('nuevo');
+            }
+          } else if (payload.eventType === 'UPDATE' && payload.new) {
+            let editado = normalizarPedido(payload.new);
+            const previo = pedidosRef.current.find((item: any) => String(item.id) === String(editado.id));
+            if (previo?.inventarioDescontado && !editado.inventarioDescontado) {
+              editado = { ...editado, inventarioDescontado: true };
+            }
+            if (esEstadoAprobadoPorCliente(payload.new?.estado)) {
+              editado = await sincronizarAprobacionClienteAutomatica(editado, false);
+            }
+            setPedidos((prev: any[]) => {
+              const actualizada = prev.map((item: any) =>
+                String(item.id) === String(editado.id) ? editado : item
+              );
+              pedidosRef.current = actualizada;
+              guardarEnLocalSeguro('ag47_pedidos_admin', actualizada);
+              return actualizada;
+            });
+          } else if (payload.eventType === 'DELETE' && payload.old) {
+            setPedidos((prev: any[]) => {
+              const actualizada = prev.filter((item: any) => String(item.id) !== String(payload.old.id));
+              pedidosRef.current = actualizada;
+              guardarEnLocalSeguro('ag47_pedidos_admin', actualizada);
+              return actualizada;
+            });
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(canal);
+    };
+  }, []);
+
+  useEffect(() => {
+    guardarEnLocalSeguro('ag47_pedidos_admin', pedidos);
+    const sinVer = pedidos.filter(
+      (p: any) => p.estado === 'Pendiente de revisar' && !idsPorRevisarVistosRef.current.has(String(p.id))
+    );
+    if (sinVer.length > 0 && !cargaInicialPedidosRef.current) {
+      sinVer.forEach((p: any) => idsPorRevisarVistosRef.current.add(String(p.id)));
+      const ultimo = sinVer[0];
+      setAlertaNuevoPedido(`¡Nuevo pedido #${ultimo.id} de ${ultimo.cliente || 'Cliente'} pendiente de revisar!`);
+      reproducirSonidoNotificacion('nuevo');
+    }
+  }, [pedidos]);
+
+  const cantidadPedidosPorRevisar = pedidos.filter((p: any) => p.estado === 'Pendiente de revisar').length;
+  const cantidadPorConfirmarCliente = pedidos.filter((p: any) => p.estado === 'Por confirmar cambios').length;
+  const cantidadAprobadosListosEmpacar = pedidos.filter((p: any) => p.estado === 'Aprobado').length;
 
   const aprobarPedidoYDarBajaInventario = async (pedidoId: any) => {
     const objetivo = pedidos.find((p: any) => String(p.id) === String(pedidoId));
     if (!objetivo) return;
+
+    idsAprobadosClienteVistosRef.current.add(String(pedidoId));
 
     if (objetivo.inventarioDescontado) {
       await cambiarEstadoPedidoDirecto(pedidoId, 'Aprobado');
@@ -1463,6 +1583,7 @@ function AdminDashboard() {
 
     const listaNueva = pedidos.map((p: any) => String(p.id) === String(pedidoId) ? actualizado : p);
     setPedidos(listaNueva);
+    pedidosRef.current = listaNueva;
     guardarEnLocalSeguro('ag47_pedidos_admin', listaNueva);
 
     try {
@@ -1470,7 +1591,8 @@ function AdminDashboard() {
         .from('pedidos')
         .update({
           estado: 'Aprobado',
-          inventarioDescontado: true
+          inventarioDescontado: true,
+          inventario_descontado: true
         })
         .eq('id', pedidoId);
     } catch (_) {}
@@ -1484,9 +1606,12 @@ function AdminDashboard() {
 
     let inventarioDescontado = Boolean(objetivo.inventarioDescontado);
 
-    if (nuevoEstado === 'Aprobado' && !inventarioDescontado) {
-      await aplicarAjusteInventarioPorPedido(objetivo.items || [], 'descontar');
-      inventarioDescontado = true;
+    if (nuevoEstado === 'Aprobado') {
+      idsAprobadosClienteVistosRef.current.add(String(pedidoId));
+      if (!inventarioDescontado) {
+        await aplicarAjusteInventarioPorPedido(objetivo.items || [], 'descontar');
+        inventarioDescontado = true;
+      }
     } else if (nuevoEstado === 'Cancelado' && inventarioDescontado) {
       await aplicarAjusteInventarioPorPedido(objetivo.items || [], 'reintegrar');
       inventarioDescontado = false;
@@ -1498,6 +1623,7 @@ function AdminDashboard() {
         : p
     );
     setPedidos(listaNueva);
+    pedidosRef.current = listaNueva;
     guardarEnLocalSeguro('ag47_pedidos_admin', listaNueva);
 
     try {
@@ -1505,7 +1631,8 @@ function AdminDashboard() {
         .from('pedidos')
         .update({
           estado: nuevoEstado,
-          inventarioDescontado
+          inventarioDescontado,
+          inventario_descontado: inventarioDescontado
         })
         .eq('id', pedidoId);
     } catch (_) {}
@@ -1567,6 +1694,7 @@ function AdminDashboard() {
 
     const actualizados = pedidos.map((p: any) => String(p.id) === String(pedidoActualizado.id) ? pedidoActualizado : p);
     setPedidos(actualizados);
+    pedidosRef.current = actualizados;
     guardarEnLocalSeguro('ag47_pedidos_admin', actualizados);
 
     try {
@@ -2059,11 +2187,11 @@ function AdminDashboard() {
                 <span>📦</span>
                 <span>Pedidos En Revisión</span>
               </span>
-              {cantidadPedidosPorRevisar > 0 && (
+              {(cantidadPedidosPorRevisar > 0 || cantidadAprobadosListosEmpacar > 0) && (
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-black animate-pulse ${
                   seccion === 'pedidos' ? 'bg-slate-950 text-amber-400' : 'bg-rose-600 text-white'
                 }`}>
-                  {cantidadPedidosPorRevisar}
+                  {cantidadPedidosPorRevisar > 0 ? cantidadPedidosPorRevisar : cantidadAprobadosListosEmpacar}
                 </span>
               )}
             </button>
@@ -2123,14 +2251,16 @@ function AdminDashboard() {
       {/* ÁREA PRINCIPAL */}
       <main className="flex-1 overflow-y-auto p-8">
 
-        {/* BANNER GLOBAL DE NOTIFICACIÓN CUANDO HAY PEDIDOS POR REVISAR */}
-        {cantidadPedidosPorRevisar > 0 && seccion !== 'pedidos' && (
+        {/* BANNER GLOBAL DE NOTIFICACIÓN CUANDO HAY PEDIDOS POR REVISAR O APROBADOS POR CLIENTE */}
+        {(cantidadPedidosPorRevisar > 0 || alertaNuevoPedido) && seccion !== 'pedidos' && (
           <div className="mb-6 bg-amber-500/15 border-2 border-amber-500 text-amber-200 p-4 rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs shadow-lg">
             <div className="flex items-center space-x-3">
               <span className="text-xl animate-bounce">🔔</span>
               <div>
                 <p className="font-black uppercase text-amber-400">
-                  ¡Tienes {cantidadPedidosPorRevisar} pedido(s) por revisar!
+                  {alertaNuevoPedido
+                    ? '¡Actualización de Pedido en Tiempo Real!'
+                    : `¡Tienes ${cantidadPedidosPorRevisar} pedido(s) por revisar!`}
                 </p>
                 <p className="text-slate-200">
                   {alertaNuevoPedido || 'Entra al apartado de Pedidos para verificar disponibilidad y enviar a aprobación.'}
@@ -2153,7 +2283,7 @@ function AdminDashboard() {
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
               <div>
                 <h2 className="text-xl font-bold font-serif text-amber-400">Gestión de Pedidos & Revisiones</h2>
-                <p className="text-xs text-slate-400">Verifica disponibilidad → envía a aprobación del cliente → al aprobar se descuenta inventario → pasa a Empacando y Preparándose para enviar.</p>
+                <p className="text-xs text-slate-400">Verifica disponibilidad → envía a aprobación del cliente → al aprobar el cliente se da de baja el inventario en automático → pasa a Empacando y Preparándose para enviar.</p>
               </div>
 
               <div className="flex items-center gap-2">
@@ -2171,7 +2301,30 @@ function AdminDashboard() {
               </div>
             </div>
 
-            {cantidadPedidosPorRevisar > 0 && (
+            {alertaNuevoPedido && (
+              <div className="bg-emerald-600/15 border-2 border-emerald-500/70 p-4 rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs">
+                <div className="flex items-center space-x-3">
+                  <span className="text-xl">🔔</span>
+                  <div>
+                    <p className="font-black uppercase text-emerald-300">
+                      Notificación en Tiempo Real
+                    </p>
+                    <p className="text-slate-200">
+                      {alertaNuevoPedido}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAlertaNuevoPedido(null)}
+                  className="bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg font-bold text-[11px]"
+                >
+                  Entendido
+                </button>
+              </div>
+            )}
+
+            {cantidadPedidosPorRevisar > 0 && !alertaNuevoPedido && (
               <div className="bg-rose-600/15 border-2 border-rose-500/70 p-4 rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs">
                 <div className="flex items-center space-x-3">
                   <span className="text-xl">🚨</span>
@@ -2180,19 +2333,10 @@ function AdminDashboard() {
                       Notificación: {cantidadPedidosPorRevisar} pedido(s) esperando tu revisión
                     </p>
                     <p className="text-slate-300">
-                      {alertaNuevoPedido || 'Revisa los artículos disponibles y envíalos para confirmación del cliente.'}
+                      Revisa los artículos disponibles y envíalos para confirmación del cliente.
                     </p>
                   </div>
                 </div>
-                {alertaNuevoPedido && (
-                  <button
-                    type="button"
-                    onClick={() => setAlertaNuevoPedido(null)}
-                    className="bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg font-bold text-[11px]"
-                  >
-                    Entendido
-                  </button>
-                )}
               </div>
             )}
 
@@ -2217,6 +2361,7 @@ function AdminDashboard() {
                   {est}
                   {est === 'Pendiente de revisar' && cantidadPedidosPorRevisar > 0 ? ` (${cantidadPedidosPorRevisar})` : ''}
                   {est === 'Por confirmar cambios' && cantidadPorConfirmarCliente > 0 ? ` (${cantidadPorConfirmarCliente})` : ''}
+                  {est === 'Aprobado' && cantidadAprobadosListosEmpacar > 0 ? ` (${cantidadAprobadosListosEmpacar})` : ''}
                 </button>
               ))}
             </div>
@@ -2224,12 +2369,12 @@ function AdminDashboard() {
             {pedidosFiltrados.length === 0 ? (
               <div className="bg-slate-900 border border-slate-800 p-10 rounded-xl text-center space-y-2 text-xs">
                 <p className="text-slate-300 font-bold text-sm">No hay pedidos en este filtro.</p>
-                <p className="text-slate-500">Cuando entre un pedido nuevo desde la tienda o portal, aparecerá aquí con notificación automática.</p>
+                <p className="text-slate-500">Cuando entre un pedido nuevo o el cliente lo apruebe desde su usuario, aparecerá aquí con notificación automática.</p>
               </div>
             ) : (
               <div className="space-y-4">
                 {pedidosFiltrados.map((ped: any) => (
-                  <div key={ped.id} className="bg-slate-900 border border-slate-800 p-5 rounded-xl space-y-4 text-xs">
+                  <div key={ped.id} className={`bg-slate-900 border p-5 rounded-xl space-y-4 text-xs ${ped.estado === 'Aprobado' ? 'border-emerald-500/50' : 'border-slate-800'}`}>
                     <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 border-b border-slate-800 pb-3">
                       <div>
                         <div className="flex items-center flex-wrap gap-2">

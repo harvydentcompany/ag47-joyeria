@@ -772,6 +772,7 @@ function AdminDashboard() {
       item.id === prod.id ? { ...item, liquidacion: liqActual } : item
     );
     setProductos(listaActualizada);
+    productosRef.current = listaActualizada;
     guardarEnLocalSeguro('ag47_inventario_admin', listaActualizada);
 
     setLoteLiquidacionIds((prev) => (prev.includes(prod.id) ? prev : [prod.id, ...prev]));
@@ -797,6 +798,7 @@ function AdminDashboard() {
     });
 
     setProductos(listaActualizada);
+    productosRef.current = listaActualizada;
     guardarEnLocalSeguro('ag47_inventario_admin', listaActualizada);
   };
 
@@ -816,6 +818,7 @@ function AdminDashboard() {
     });
 
     setProductos(listaActualizada);
+    productosRef.current = listaActualizada;
     guardarEnLocalSeguro('ag47_inventario_admin', listaActualizada);
     setLoteLiquidacionIds((prev) => prev.filter((id) => id !== prodId));
     if (productoLiqSeleccionadoId === prodId) {
@@ -824,11 +827,96 @@ function AdminDashboard() {
     setMensajeLiquidacion({ tipo: 'ok', texto: 'Pieza retirada de liquidación; conserva su categoría y precio normal.' });
   };
 
+  const quitarTodoDeLiquidacion = async (soloFiltradas = false) => {
+    const listaBase = productosRef.current;
+    const objetivos = soloFiltradas
+      ? piezasEnLiquidacion
+      : listaBase.filter((p: any) =>
+          Boolean(p?.liquidacion?.activo && (p?.liquidacion?.mayoristaActivo || p?.liquidacion?.publicoActivo))
+        );
+
+    if (objetivos.length === 0) return;
+
+    const titulo = soloFiltradas
+      ? `¿Quitar de liquidación/oferta las ${objetivos.length} pieza(s) visibles bajo el filtro "${filtroCanalLiq}"?`
+      : `¿Quitar de liquidación/oferta TODO lo que se encuentra activo (${objetivos.length} pieza(s))?`;
+
+    if (!confirm(`${titulo} (Conservarán su categoría y precio normal).`)) return;
+
+    const idsObjetivo = new Set(objetivos.map((p: any) => p.id));
+
+    const listaActualizada = listaBase.map((item: any) => {
+      if (!idsObjetivo.has(item.id)) return item;
+      return {
+        ...item,
+        liquidacion: {
+          ...liquidacionPorDefecto,
+          ...(item.liquidacion || {}),
+          activo: false,
+          mayoristaActivo: false,
+          publicoActivo: false
+        }
+      };
+    });
+
+    setProductos(listaActualizada);
+    productosRef.current = listaActualizada;
+    guardarEnLocalSeguro('ag47_inventario_admin', listaActualizada);
+
+    setLoteLiquidacionIds((prev) => prev.filter((id) => !idsObjetivo.has(id)));
+    if (productoLiqSeleccionadoId !== null && idsObjetivo.has(productoLiqSeleccionadoId)) {
+      setProductoLiqSeleccionadoId(null);
+    }
+
+    setGuardandoLiquidacion(true);
+    try {
+      const payloads = listaActualizada
+        .filter((p: any) => idsObjetivo.has(p.id))
+        .map((p: any) => ({
+          id: p.id,
+          sku: p.sku,
+          'código de barras': p.barcode || '',
+          nombre: p.nombre,
+          categoria: p.categoria,
+          color: p.color || '',
+          bano: p.bano || 'Sin baño',
+          precio_minorista: Number(p.precioMinorista || 0),
+          tipo_precio_mayorista: p.tipoPrecioMayorista || 'gramo',
+          precio_pieza_mayorista: Number(p.precioPiezaMayorista || 0),
+          fotos: p.fotos || [],
+          variantes: p.variantes || [],
+          liquidacion: p.liquidacion || null
+        }));
+
+      const error = await enviarUpsertPorLotes('productos', payloads);
+      setGuardandoLiquidacion(false);
+
+      if (error) {
+        setMensajeLiquidacion({
+          tipo: 'err',
+          texto: `Se retiraron ${objetivos.length} pieza(s) localmente, pero hubo un aviso en Supabase: ${error.message}`
+        });
+        return;
+      }
+
+      setMensajeLiquidacion({
+        tipo: 'ok',
+        texto: `¡Listo! Se eliminaron de liquidación/oferta ${objetivos.length} pieza(s) activas y se sincronizó con Supabase.`
+      });
+    } catch (err: any) {
+      setGuardandoLiquidacion(false);
+      setMensajeLiquidacion({
+        tipo: 'err',
+        texto: `Se retiraron ${objetivos.length} pieza(s) localmente; error al sincronizar: ${err?.message || 'Error desconocido'}`
+      });
+    }
+  };
+
   const guardarLiquidacionesEnSupabase = async () => {
-    const piezasEnLiquidacion = productos.filter((p: any) =>
+    const piezasActivas = productos.filter((p: any) =>
       Boolean(p?.liquidacion?.activo && (p?.liquidacion?.mayoristaActivo || p?.liquidacion?.publicoActivo))
     );
-    const idsLote = Array.from(new Set([...loteLiquidacionIds, ...piezasEnLiquidacion.map((p: any) => p.id)]));
+    const idsLote = Array.from(new Set([...loteLiquidacionIds, ...piezasActivas.map((p: any) => p.id)]));
     const objetivos = productos.filter((p: any) => idsLote.includes(p.id));
     if (objetivos.length === 0) return;
 
@@ -1663,7 +1751,7 @@ function AdminDashboard() {
     const prodMatch = productos.find((p: any) =>
       (item?.productoId && p.id === item.productoId) ||
       (item?.sku && p.sku && String(p.sku).toLowerCase() === String(item.sku).toLowerCase()) ||
-      (item?.nombre && p.nombre && String(p.nombre).toLowerCase().startsWith(String(p.nombre).toLowerCase()))
+      (item?.nombre && p.nombre && String(p.nombre).toLowerCase().startsWith(String(item.nombre).toLowerCase()))
     );
 
     const foto =
@@ -1778,6 +1866,10 @@ function AdminDashboard() {
     if (filtroCanalLiq === 'Público') return Boolean(liq.publicoActivo);
     return Boolean(liq.mayoristaActivo || liq.publicoActivo);
   });
+
+  const totalActivasEnLiquidacion = productos.filter((p: any) =>
+    Boolean(p?.liquidacion?.activo && (p?.liquidacion?.mayoristaActivo || p?.liquidacion?.publicoActivo))
+  ).length;
 
   const productoLiqActual = productos.find((p: any) => p.id === productoLiqSeleccionadoId) || piezasEnLiquidacion[0] || null;
   const configLiqActual: ConfigLiquidacionProducto = {
@@ -2670,7 +2762,18 @@ function AdminDashboard() {
                 <p className="text-slate-400">Escanea piezas sin moverlas de su categoría original; asigna precios especiales separados para Mayoristas y Público y muestra el banner de Liquidación/Oferta.</p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {totalActivasEnLiquidacion > 0 && (
+                  <button
+                    type="button"
+                    disabled={guardandoLiquidacion}
+                    onClick={() => quitarTodoDeLiquidacion(false)}
+                    className="bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-black px-4 py-2.5 rounded-lg text-xs uppercase tracking-wider shadow transition"
+                  >
+                    🗑️ Quitar Todo de Liquidación ({totalActivasEnLiquidacion})
+                  </button>
+                )}
+
                 <button
                   type="button"
                   disabled={guardandoLiquidacion}
@@ -2905,19 +3008,34 @@ function AdminDashboard() {
                   </p>
                 </div>
 
-                <div className="flex gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-[11px] font-bold">
-                  {(['Todos', 'Mayoristas', 'Público'] as const).map((canal) => (
+                <div className="flex flex-wrap items-center gap-2">
+                  {piezasEnLiquidacion.length > 0 && (
                     <button
-                      key={canal}
                       type="button"
-                      onClick={() => setFiltroCanalLiq(canal)}
-                      className={`px-3 py-1 rounded transition ${
-                        filtroCanalLiq === canal ? 'bg-amber-500 text-slate-950 font-black' : 'text-slate-400 hover:text-white'
-                      }`}
+                      disabled={guardandoLiquidacion}
+                      onClick={() => quitarTodoDeLiquidacion(filtroCanalLiq !== 'Todos')}
+                      className="bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 font-bold px-3 py-1 rounded text-[11px] transition"
                     >
-                      {canal}
+                      {filtroCanalLiq === 'Todos'
+                        ? `Eliminar todo (${piezasEnLiquidacion.length})`
+                        : `Quitar visibles (${piezasEnLiquidacion.length})`}
                     </button>
-                  ))}
+                  )}
+
+                  <div className="flex gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-[11px] font-bold">
+                    {(['Todos', 'Mayoristas', 'Público'] as const).map((canal) => (
+                      <button
+                        key={canal}
+                        type="button"
+                        onClick={() => setFiltroCanalLiq(canal)}
+                        className={`px-3 py-1 rounded transition ${
+                          filtroCanalLiq === canal ? 'bg-amber-500 text-slate-950 font-black' : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {canal}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 

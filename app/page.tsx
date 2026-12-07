@@ -24,6 +24,7 @@ export default function TiendaPublica() {
   const [cantidadModal, setCantidadModal] = useState<number>(1);
 
   const [misPedidos, setMisPedidos] = useState<any[]>([]);
+  const [pedidoAbiertoId, setPedidoAbiertoId] = useState<string | number | null>(null);
 
   const [infoAdmin, setInfoAdmin] = useState({
     logoUrl: '',
@@ -46,11 +47,43 @@ export default function TiendaPublica() {
 
   const [productos, setProductos] = useState<any[]>([]);
 
+  const calcularTotalPedido = (ped: any) => {
+    if (typeof ped?.total === 'number' && !Number.isNaN(ped.total)) return ped.total;
+    if (typeof ped?.total_a_cancelar === 'number' && !Number.isNaN(ped.total_a_cancelar)) return ped.total_a_cancelar;
+    if (!Array.isArray(ped?.items)) return 0;
+
+    return ped.items.reduce((acc: number, it: any) => {
+      const cant = Number(it.cantidadConfirmada ?? it.cantidadDisponible ?? it.cantidadSolicitada ?? it.cantidad ?? 0);
+      const precioUnit = Number(it.precio ?? it.precioUnitario ?? 0);
+      if (precioUnit > 0) {
+        return acc + precioUnit * cant;
+      }
+      const peso = Number(it.peso ?? it.pesoUnitario ?? 0);
+      const tarifa = Number(ped.tarifaG ?? ped.tarifa_g ?? 0);
+      if (peso > 0 && tarifa > 0) {
+        return acc + peso * tarifa * cant;
+      }
+      return acc;
+    }, 0);
+  };
+
+  const esPendienteConfirmarCliente = (estado: string = '') => {
+    const e = estado.toLowerCase().trim();
+    return (
+      e.includes('confirmar') ||
+      e.includes('por confirmar') ||
+      e.includes('pendiente de confirmar')
+    );
+  };
+
   const cargarDatosDesdeSupabase = async () => {
     if (typeof window !== 'undefined') {
       const guardadosPedidos = localStorage.getItem('ag47_pedidos_admin');
       if (guardadosPedidos) {
-        try { setMisPedidos(JSON.parse(guardadosPedidos)); } catch(e) {}
+        try {
+          const parsed = JSON.parse(guardadosPedidos);
+          setMisPedidos(Array.isArray(parsed) ? parsed : []);
+        } catch (e) {}
       }
     }
 
@@ -165,10 +198,6 @@ export default function TiendaPublica() {
   };
 
   const totalDisenosCatalogo = productos.length;
-
-  const calcularDisenosPorCategoria = (nombreCat: string) => {
-    return productos.filter((p: any) => p.categoria === nombreCat).length;
-  };
 
   const estaEnCarrito = (productoId: number, varianteId?: string) => {
     if (varianteId) {
@@ -366,13 +395,19 @@ export default function TiendaPublica() {
     const numOrdenStr = numOrden.toString();
     setNumeroOrdenGenerado(numOrdenStr);
 
+    const fechaHoy = new Date().toISOString().slice(0, 10);
+    const montoCalculado = Number(totalMonto.toFixed(2));
+
     const nuevoPedidoWeb = {
       id: numOrden,
       cliente: datosEnvio.nombreCompleto,
       telefono: datosEnvio.telefono,
+      direccion: datosEnvio.direccion || '',
+      metodoEntrega: datosEnvio.metodoEntrega,
       tarifaG: esMayorista ? 36 : 35,
       estado: 'Pendiente de revisar',
-      fecha: new Date().toISOString().slice(0, 10),
+      fecha: fechaHoy,
+      total: montoCalculado,
       items: carrito.map((item, index) => ({
         id: index + 1,
         productoId: item.productoId,
@@ -380,6 +415,7 @@ export default function TiendaPublica() {
         sku: item.sku || '',
         barcode: item.barcode || '',
         peso: item.pesoUnitario || 0,
+        precio: Number(item.precio || 0),
         cantidadSolicitada: item.cantidad,
         cantidadDisponible: item.cantidad,
         estado: 'Disponible'
@@ -392,7 +428,8 @@ export default function TiendaPublica() {
         cliente: datosEnvio.nombreCompleto,
         tarifa_g: esMayorista ? 36 : 35,
         estado: 'Pendiente de revisar',
-        fecha: new Date().toISOString().slice(0, 10),
+        fecha: fechaHoy,
+        total: montoCalculado,
         items: nuevoPedidoWeb.items
       }
     ]);
@@ -402,9 +439,39 @@ export default function TiendaPublica() {
     localStorage.setItem('ag47_pedidos_admin', JSON.stringify(pedidosActualizados));
     window.dispatchEvent(new Event('storage'));
     setMisPedidos(pedidosActualizados);
+    setPedidoAbiertoId(numOrden);
     setCarrito([]);
 
     setVistaActual('confirmado');
+  };
+
+  const confirmarPedidoCliente = async (pedidoId: string | number) => {
+    const fechaConfirmacion = new Date().toISOString().slice(0, 10);
+    const pedidosActualizados = misPedidos.map((p) => {
+      if (p.id === pedidoId) {
+        return {
+          ...p,
+          estado: 'Confirmado',
+          fechaConfirmacion,
+        };
+      }
+      return p;
+    });
+
+    setMisPedidos(pedidosActualizados);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('ag47_pedidos_admin', JSON.stringify(pedidosActualizados));
+      window.dispatchEvent(new Event('storage'));
+    }
+
+    try {
+      await supabase
+        .from('pedidos')
+        .update({ estado: 'Confirmado' })
+        .eq('id', pedidoId);
+    } catch (e) {
+      console.error('Error al actualizar estado de pedido en Supabase:', e);
+    }
   };
 
   const obtenerWhatsAppTienda = () => {
@@ -843,7 +910,7 @@ export default function TiendaPublica() {
             </div>
 
             <h1 className="text-2xl font-serif uppercase tracking-wider font-bold text-zinc-900 mb-2">MIS PEDIDOS REALIZADOS</h1>
-            <p className="text-xs text-zinc-500 uppercase tracking-widest mb-6">CONSULTA AQUÍ EL ESTADO ACTUAL DE TUS SOLICITUDES EN TIEMPO REAL</p>
+            <p className="text-xs text-zinc-500 uppercase tracking-widest mb-6">PULSA LA PESTAÑA DE UN PEDIDO PARA VER LO SOLICITADO, FECHA Y TOTAL A CANCELAR</p>
 
             {misPedidos.length === 0 ? (
               <div className="bg-white p-12 rounded-xl border border-[#e5d8c3] text-center space-y-4">
@@ -853,44 +920,139 @@ export default function TiendaPublica() {
                 </button>
               </div>
             ) : (
-              <div className="space-y-4">
-                {misPedidos.map((ped) => (
-                  <div key={ped.id} className="bg-white rounded-xl border border-[#e5d8c3] p-5 shadow-xs space-y-4 text-xs">
-                    <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-[#f2e7d5] pb-3">
-                      <div>
-                        <div className="flex items-center space-x-2">
+              <div className="space-y-3">
+                {misPedidos.map((ped) => {
+                  const totalCancelar = calcularTotalPedido(ped);
+                  const estaAbierto = pedidoAbiertoId === ped.id;
+                  const requiereConfirmacionCliente = esPendienteConfirmarCliente(ped.estado);
+
+                  return (
+                    <div key={ped.id} className="bg-white rounded-xl border border-[#e5d8c3] shadow-xs overflow-hidden text-xs">
+                      {/* PESTAÑA / FILA DEL LISTADO DE PEDIDOS */}
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setPedidoAbiertoId(estaAbierto ? null : ped.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setPedidoAbiertoId(estaAbierto ? null : ped.id);
+                          }
+                        }}
+                        className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer transition select-none ${
+                          estaAbierto ? 'bg-[#fcfaf7] border-b border-[#f2e7d5]' : 'hover:bg-[#fcfaf7]'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
                           <span className="font-bold text-zinc-900 text-sm">Pedido #{ped.id}</span>
-                          <span className="text-zinc-400">•</span>
-                          <span className="text-zinc-600 font-medium">{ped.cliente}</span>
+                          <span className="text-zinc-500 font-mono text-[11px]">📅 {ped.fecha || 'Sin fecha'}</span>
+                          <span className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] uppercase tracking-wider ${
+                            ped.estado === 'Confirmado'
+                              ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                              : requiereConfirmacionCliente
+                                ? 'bg-blue-100 text-blue-900 border border-blue-300'
+                                : ped.estado === 'Pendiente de revisar'
+                                  ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                  : ped.estado === 'Revisado'
+                                    ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                                    : 'bg-rose-100 text-rose-900 border border-rose-300'
+                          }`}>
+                            {ped.estado}
+                          </span>
                         </div>
-                        <p className="text-zinc-400 text-[11px] mt-0.5">Fecha de solicitud: {ped.fecha}</p>
-                      </div>
 
-                      <div>
-                        <span className={`px-3 py-1 rounded-full font-bold text-[11px] uppercase tracking-wider ${
-                          ped.estado === 'Pendiente de revisar' ? 'bg-amber-100 text-amber-900 border border-amber-300' :
-                          ped.estado === 'Por confirmar cambios' ? 'bg-blue-100 text-blue-900 border border-blue-300' :
-                          ped.estado === 'Revisado' ? 'bg-emerald-100 text-emerald-900 border border-emerald-300' :
-                          'bg-rose-100 text-rose-900 border border-rose-300'
-                        }`}>
-                          {ped.estado}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      <p className="font-bold text-zinc-700 uppercase text-[10px]">Artículos Solicitados:</p>
-                      <div className="divide-y divide-zinc-100 bg-[#fcfaf7] rounded-lg p-3 border border-[#f0e6d6]">
-                        {ped.items?.map((it: any, idx: number) => (
-                          <div key={idx} className="py-1.5 flex justify-between items-center text-xs">
-                            <span className="text-zinc-800 font-medium">• {it.nombre}</span>
-                            <span className="font-mono text-zinc-600">Cant: {it.cantidadSolicitada}</span>
+                        <div className="flex items-center justify-between sm:justify-end gap-4">
+                          <div className="text-left sm:text-right">
+                            <span className="block text-[10px] uppercase text-zinc-400 font-mono">Total a cancelar</span>
+                            <span className="font-serif font-bold text-base text-amber-900">Q{totalCancelar.toFixed(2)}</span>
                           </div>
-                        ))}
+
+                          {requiereConfirmacionCliente && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                confirmarPedidoCliente(ped.id);
+                              }}
+                              className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] uppercase tracking-wider px-3.5 py-2 rounded-lg shadow-xs transition shrink-0"
+                            >
+                              ✓ Confirmar pedido
+                            </button>
+                          )}
+
+                          <span className="text-zinc-500 font-bold text-xs px-2 py-1 rounded bg-[#f5efe4] border border-[#e5d8c3]">
+                            {estaAbierto ? '▲ Ocultar' : '▼ Ver pedido'}
+                          </span>
+                        </div>
                       </div>
+
+                      {/* CONTENIDO DESPLEGABLE AL PULSAR LA PESTAÑA */}
+                      {estaAbierto && (
+                        <div className="p-5 bg-white space-y-4">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-[#fcfaf7] p-3.5 rounded-lg border border-[#f0e6d6] text-[11px]">
+                            <div>
+                              <span className="text-zinc-400 uppercase block font-mono text-[10px]">Cliente</span>
+                              <strong className="text-zinc-800">{ped.cliente || 'Cliente'}</strong>
+                            </div>
+                            <div>
+                              <span className="text-zinc-400 uppercase block font-mono text-[10px]">Fecha de envío</span>
+                              <strong className="text-zinc-800">{ped.fecha || 'No especificada'}</strong>
+                            </div>
+                            <div>
+                              <span className="text-zinc-400 uppercase block font-mono text-[10px]">Total a cancelar</span>
+                              <strong className="text-amber-900 text-sm">Q{totalCancelar.toFixed(2)}</strong>
+                            </div>
+                          </div>
+
+                          <div className="space-y-2">
+                            <p className="font-bold text-zinc-700 uppercase text-[10px] tracking-wider">Detalle de lo solicitado por el cliente:</p>
+                            <div className="divide-y divide-zinc-100 bg-[#fcfaf7] rounded-lg p-3 border border-[#f0e6d6]">
+                              {ped.items?.map((it: any, idx: number) => {
+                                const cant = Number(it.cantidadConfirmada ?? it.cantidadDisponible ?? it.cantidadSolicitada ?? it.cantidad ?? 0);
+                                const precioUnit = Number(it.precio ?? it.precioUnitario ?? 0);
+                                const subtotalItem = precioUnit > 0 ? precioUnit * cant : 0;
+
+                                return (
+                                  <div key={idx} className="py-2 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1 text-xs">
+                                    <div>
+                                      <span className="text-zinc-800 font-semibold block">• {it.nombre}</span>
+                                      <span className="text-[10px] font-mono text-zinc-400">
+                                        {it.sku ? `SKU: ${it.sku}` : ''}
+                                        {it.peso ? `${it.sku ? ' • ' : ''}Peso: ${it.peso}g` : ''}
+                                        {it.estado ? ` • Estado: ${it.estado}` : ''}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-4 font-mono text-zinc-700">
+                                      <span>Cant: <strong>{cant}</strong></span>
+                                      {subtotalItem > 0 && (
+                                        <span className="font-bold text-zinc-900">Q{subtotalItem.toFixed(2)}</span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {requiereConfirmacionCliente && (
+                            <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-[#f2e7d5]">
+                              <p className="text-[11px] text-zinc-600">
+                                Este pedido está pendiente de tu confirmación. Al pulsar confirmar, quedará marcado como <strong>Confirmado</strong>.
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => confirmarPedidoCliente(ped.id)}
+                                className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs uppercase tracking-wider px-5 py-2.5 rounded-lg shadow-xs transition shrink-0"
+                              >
+                                ✓ Confirmar pedido
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>

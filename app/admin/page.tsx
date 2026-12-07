@@ -15,9 +15,38 @@ const guardarEnLocalSeguro = (clave: string, valor: any) => {
 
 const enviarUpsertPorLotes = async (tabla: string, filas: any[], tamanoLote = 100) => {
   for (let i = 0; i < filas.length; i += tamanoLote) {
-    const lote = filas.slice(i, i + tamanoLote);
-    const { error } = await supabase.from(tabla).upsert(lote);
-    if (error) {
+    let loteActual = filas.slice(i, i + tamanoLote);
+
+    for (let intento = 0; intento < 6; intento++) {
+      const { error } = await supabase.from(tabla).upsert(loteActual);
+      if (!error) break;
+
+      const msg = error.message || '';
+      const matchCol =
+        msg.match(/Could not find the '([^']+)' column/i) ||
+        msg.match(/column "([^"]+)" of relation/i);
+
+      if (matchCol && matchCol[1]) {
+        const colInexistente = matchCol[1];
+        loteActual = loteActual.map((fila) => {
+          const copia = { ...fila };
+          delete copia[colInexistente];
+          return copia;
+        });
+        continue;
+      }
+
+      if (/schema cache/i.test(msg)) {
+        loteActual = loteActual.map((fila) => {
+          const copia = { ...fila };
+          delete copia['código de barras'];
+          delete copia.codigo_barras;
+          delete copia.barcode;
+          return copia;
+        });
+        continue;
+      }
+
       return error;
     }
   }
@@ -53,16 +82,16 @@ export default function AdminPage() {
         <form onSubmit={handleLogin} className="bg-white p-8 rounded-xl shadow-lg w-96 border border-amber-100">
           <h2 className="text-2xl font-bold mb-6 text-center text-amber-900">Panel Admin AG47</h2>
           {error && <p className="text-red-500 text-sm mb-4 text-center font-medium">Contraseña incorrecta</p>}
-          <input 
-            type="password" 
-            placeholder="Introduce tu contraseña" 
+          <input
+            type="password"
+            placeholder="Introduce tu contraseña"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             className="w-full p-3 border border-gray-300 rounded-lg mb-4 focus:outline-none focus:ring-2 focus:ring-amber-600"
             required
           />
-          <button 
-            type="submit" 
+          <button
+            type="submit"
             className="w-full bg-amber-700 text-white p-3 rounded-lg font-semibold hover:bg-amber-800 transition"
           >
             Ingresar
@@ -76,7 +105,7 @@ export default function AdminPage() {
     <div>
       <div className="p-4 bg-slate-900 border-b border-slate-800 flex justify-between items-center text-xs">
         <span className="text-slate-400">Sesión de Administrador Segura</span>
-        <button 
+        <button
           onClick={() => {
             localStorage.removeItem('admin_auth');
             setIsAuthenticated(false);
@@ -112,7 +141,7 @@ function AdminDashboard() {
       } else {
         const guardadas = localStorage.getItem('ag47_categorias_admin');
         if (guardadas) {
-          try { setCategoriasBase(JSON.parse(guardadas)); } catch(e) {}
+          try { setCategoriasBase(JSON.parse(guardadas)); } catch (e) {}
         }
       }
     };
@@ -299,7 +328,7 @@ function AdminDashboard() {
       } else {
         const guardados = localStorage.getItem('ag47_vendedores_admin');
         if (guardados) {
-          try { setVendedores(JSON.parse(guardados)); } catch(e) {}
+          try { setVendedores(JSON.parse(guardados)); } catch (e) {}
         }
       }
     };
@@ -326,10 +355,10 @@ function AdminDashboard() {
     }
   };
 
-  const [nuevoVendedor, setNuevoVendedor] = useState({ 
-    nombre: '', 
-    telefono: '', 
-    usuario: '', 
+  const [nuevoVendedor, setNuevoVendedor] = useState({
+    nombre: '',
+    telefono: '',
+    usuario: '',
     password: '',
     ventasRealizadas: 0,
     totalVendido: 0,
@@ -340,16 +369,16 @@ function AdminDashboard() {
   });
 
   const [mayoristas, setMayoristas] = useState([
-    { 
-      id: 1, 
-      nombre: 'María López', 
-      telefono: '5555-0101', 
+    {
+      id: 1,
+      nombre: 'María López',
+      telefono: '5555-0101',
       email: 'maria@ejemplo.com',
       usuario: 'marialopez',
       password: '123',
       direccion: 'Zona 10, Guatemala',
       nit: '1234567-8',
-      estado: 'Autorizada', 
+      estado: 'Autorizada',
       vendedorAsignado: 'Marta Gómez',
       comprasContado: 9,
       comprasCredito: 3,
@@ -360,16 +389,16 @@ function AdminDashboard() {
       saldoDeuda: 1200,
       preciosGramoPorCategoria: { Pulseras: 36, Anillos: 38, Cadenas: 35, Aretes: 40, Gargantillas: 37, Dijes: 39 }
     },
-    { 
-      id: 2, 
-      nombre: 'Marta Gómez', 
-      telefono: '5555-0202', 
+    {
+      id: 2,
+      nombre: 'Marta Gómez',
+      telefono: '5555-0202',
       email: 'marta@ejemplo.com',
       usuario: 'martagomez',
       password: '123',
       direccion: 'Zona 1, Quetzaltenango',
       nit: '8765432-1',
-      estado: 'Autorizada', 
+      estado: 'Autorizada',
       vendedorAsignado: 'Marta Gómez',
       comprasContado: 5,
       comprasCredito: 0,
@@ -380,16 +409,16 @@ function AdminDashboard() {
       saldoDeuda: 0,
       preciosGramoPorCategoria: { Pulseras: 33, Anillos: 35, Cadenas: 32, Aretes: 36, Gargantillas: 34, Dijes: 35 }
     },
-    { 
-      id: 3, 
-      nombre: 'Carlos Pérez', 
-      telefono: '5555-0303', 
+    {
+      id: 3,
+      nombre: 'Carlos Pérez',
+      telefono: '5555-0303',
       email: 'carlos@ejemplo.com',
       usuario: 'carlosperez',
       password: '123',
       direccion: 'Zona 11, Guatemala',
       nit: '5544332-1',
-      estado: 'Pendiente', 
+      estado: 'Pendiente',
       vendedorAsignado: 'Juan Pérez',
       comprasContado: 0,
       comprasCredito: 0,
@@ -476,9 +505,9 @@ function AdminDashboard() {
     }
   };
 
-  const [nuevoCliente, setNuevoCliente] = useState({ 
-    nombre: '', 
-    telefono: '', 
+  const [nuevoCliente, setNuevoCliente] = useState({
+    nombre: '',
+    telefono: '',
     tarifaG: 36,
     vendedorAsignado: 'Marta Gómez',
     tieneCredito: false,
@@ -638,7 +667,7 @@ function AdminDashboard() {
         const mapeados = todosData.map((p: any) => ({
           id: p.id,
           sku: p.sku,
-          barcode: p['código de barras'] || p.barcode || '',
+          barcode: p['código de barras'] || p.codigo_barras || p.barcode || '',
           nombre: p.nombre,
           categoria: p.categoria,
           color: p.color || '',
@@ -656,9 +685,11 @@ function AdminDashboard() {
         const combinados = [...soloLocalesNoSubidos, ...mapeados];
 
         setProductos(combinados);
+        productosRef.current = combinados;
         guardarEnLocalSeguro('ag47_inventario_admin', combinados);
       } else if (localesPrevios.length > 0) {
         setProductos(localesPrevios);
+        productosRef.current = localesPrevios;
       }
     };
     cargarProductosSupabase();
@@ -1131,13 +1162,13 @@ function AdminDashboard() {
   };
 
   const [nuevoProd, setNuevoProd] = useState({
-    sku: '', 
+    sku: '',
     barcode: '',
-    nombre: '', 
+    nombre: '',
     categoria: categoriasBase[0] || 'Anillos',
     color: '',
     bano: 'Sin baño',
-    precioMinorista: 0, 
+    precioMinorista: 0,
     tipoPrecioMayorista: 'gramo' as 'gramo' | 'pieza',
     precioPiezaMayorista: 0,
     fotos: [] as string[],
@@ -1151,7 +1182,7 @@ function AdminDashboard() {
     setSubiendoArchivoSupabase(true);
     try {
       const nombreArchivo = `${Date.now()}-${archivo.name.replace(/\s+/g, '_')}`;
-      
+
       const { error } = await supabase.storage
         .from('joyas')
         .upload(nombreArchivo, archivo);
@@ -1221,7 +1252,7 @@ function AdminDashboard() {
       } else {
         const guardado = localStorage.getItem('config_portada_ag47');
         if (guardado) {
-          try { setPortada(JSON.parse(guardado)); } catch(e) {}
+          try { setPortada(JSON.parse(guardado)); } catch (e) {}
         }
       }
     };
@@ -1307,7 +1338,6 @@ function AdminDashboard() {
     } catch (_) {}
   };
 
-  // Mapea una fila de Supabase (elementos, teléfono, tarifa_g) al formato interno del Admin
   const normalizarPedido = (p: any) => {
     const aprobadoCliente = esEstadoAprobadoPorCliente(p?.estado);
     const rawItems = Array.isArray(p?.elementos)
@@ -1325,41 +1355,24 @@ function AdminDashboard() {
     };
   };
 
-  // Guarda usando los nombres exactos de columnas en Supabase: estado y elementos
   const persistirPedidoEnSupabase = async (pedidoObj: any, incluirElementos = false) => {
     const idNumerico = Number(pedidoObj.id);
     const idFiltro = Number.isNaN(idNumerico) ? pedidoObj.id : idNumerico;
 
-    const payloadCompleto: Record<string, any> = {
-      estado: pedidoObj.estado,
-      inventario_descontado: Boolean(pedidoObj.inventarioDescontado)
+    const payloadBase: Record<string, any> = {
+      estado: pedidoObj.estado
     };
     if (incluirElementos) {
-      payloadCompleto.elementos = pedidoObj.items || [];
+      payloadBase.elementos = pedidoObj.items || [];
     }
 
     const { error } = await supabase
       .from('pedidos')
-      .update(payloadCompleto)
+      .update(payloadBase)
       .eq('id', idFiltro);
 
     if (!error) return { ok: true, error: null };
-
-    // Fallback seguro sin inventario_descontado (usa exactamente las columnas de tu captura: estado y elementos)
-    const payloadExactoTabla: Record<string, any> = {
-      estado: pedidoObj.estado
-    };
-    if (incluirElementos) {
-      payloadExactoTabla.elementos = pedidoObj.items || [];
-    }
-
-    const { error: errorExacto } = await supabase
-      .from('pedidos')
-      .update(payloadExactoTabla)
-      .eq('id', idFiltro);
-
-    if (!errorExacto) return { ok: true, error: null };
-    return { ok: false, error: errorExacto };
+    return { ok: false, error };
   };
 
   const aplicarAjusteInventarioPorPedido = async (itemsPedido: any[], modo: 'descontar' | 'reintegrar') => {
@@ -1433,10 +1446,7 @@ function AdminDashboard() {
       liquidacion: p.liquidacion || null
     }));
 
-    const errProd = await enviarUpsertPorLotes('productos', payloads);
-    if (errProd) {
-      alert('Aviso al descontar inventario en Supabase (actualizado en local): ' + errProd.message);
-    }
+    await enviarUpsertPorLotes('productos', payloads);
     return true;
   };
 
@@ -1563,7 +1573,7 @@ function AdminDashboard() {
               editado = { ...editado, inventarioDescontado: true };
             }
             const marcaLocal = actualizacionLocalRecienteRef.current.get(String(editado.id));
-            if (marcaLocal && Date.now() - marcaLocal.ts < 5000 && editado.estado !== marcaLocal.estado) {
+            if (marcaLocal && Date.now() - marcaLocal.ts < 8000) {
               editado = { ...editado, estado: marcaLocal.estado };
             }
             if (esEstadoAprobadoPorCliente(payload.new?.estado)) {
@@ -1644,12 +1654,7 @@ function AdminDashboard() {
     pedidosRef.current = listaNueva;
     guardarEnLocalSeguro('ag47_pedidos_admin', listaNueva);
 
-    const res = await persistirPedidoEnSupabase(pedidoActualizado, false);
-    if (!res.ok) {
-      alert(
-        `No se pudo actualizar el pedido #${pedidoId} en Supabase: ${res.error?.message || 'Error desconocido'}`
-      );
-    }
+    await persistirPedidoEnSupabase(pedidoActualizado, false);
   };
 
   const [pedidoDetalleModal, setPedidoDetalleModal] = useState<any>(null);
@@ -1781,24 +1786,24 @@ function AdminDashboard() {
   };
 
   const [cupones, setCupones] = useState([
-    { 
-      id: 1, 
-      codigo: 'PLATA10', 
-      tipo: 'porcentaje', 
-      valor: 10, 
-      usoLimite: 50, 
-      usosActuales: 12, 
+    {
+      id: 1,
+      codigo: 'PLATA10',
+      tipo: 'porcentaje',
+      valor: 10,
+      usoLimite: 50,
+      usosActuales: 12,
       activo: true,
       aplicaA: 'especificos',
       productosIds: [101]
     },
-    { 
-      id: 2, 
-      codigo: 'REGALO50', 
-      tipo: 'fijo', 
-      valor: 50, 
-      usoLimite: 20, 
-      usosActuales: 5, 
+    {
+      id: 2,
+      codigo: 'REGALO50',
+      tipo: 'fijo',
+      valor: 50,
+      usoLimite: 20,
+      usosActuales: 5,
       activo: true,
       aplicaA: 'todos',
       productosIds: []
@@ -1828,7 +1833,7 @@ function AdminDashboard() {
 
   const exportarCatalogoCSV = () => {
     let csvContent = "data:text/csv;charset=utf-8,SKU,Barcode,Nombre,Categoria,Color,Bano,PrecioMinorista,TipoMayorista,PrecioPiezaMayorista,ImagenURL_1,ImagenURL_2\n";
-    
+
     productos.forEach(p => {
       const img1 = p.fotos[0] || '';
       const img2 = p.fotos[1] || '';
@@ -1839,7 +1844,7 @@ function AdminDashboard() {
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement("a");
     link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `catalogo_joyeria_ag47_${new Date().toISOString().slice(0,10)}.csv`);
+    link.setAttribute("download", `catalogo_joyeria_ag47_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -1850,10 +1855,10 @@ function AdminDashboard() {
     if (!nuevoVendedor.nombre || !nuevoVendedor.usuario || !nuevoVendedor.password) {
       return alert('Completa el nombre, usuario y contraseña del trabajador.');
     }
-    const vendCreado = { 
-      ...nuevoVendedor, 
-      id: Date.now(), 
-      ventasRealizadas: Number(nuevoVendedor.ventasRealizadas || 0), 
+    const vendCreado = {
+      ...nuevoVendedor,
+      id: Date.now(),
+      ventasRealizadas: Number(nuevoVendedor.ventasRealizadas || 0),
       totalVendido: Number(nuevoVendedor.totalVendido || 0),
       totalGramos: Number(nuevoVendedor.totalGramos || 0),
       totalPiezas: Number(nuevoVendedor.totalPiezas || 0),
@@ -1965,14 +1970,14 @@ function AdminDashboard() {
     };
 
     setMayoristas([...mayoristas, nuevoObj]);
-    setNuevoCliente({ 
-      nombre: '', 
-      telefono: '', 
-      tarifaG: 36, 
+    setNuevoCliente({
+      nombre: '',
+      telefono: '',
+      tarifaG: 36,
       vendedorAsignado: vendedores[0]?.nombre || 'Marta Gómez',
-      tieneCredito: false, 
-      limiteCredito: 0, 
-      diasCredito: 15 
+      tieneCredito: false,
+      limiteCredito: 0,
+      diasCredito: 15
     });
     setClienteDesplegadoId(idUnico);
     alert('Cliente registrado con éxito y sincronizado con Supabase.');
@@ -2073,6 +2078,7 @@ function AdminDashboard() {
       : [productoLocalMapeado, ...productos];
 
     setProductos(listaActualizadaLocal);
+    productosRef.current = listaActualizadaLocal;
     guardarEnLocalSeguro('ag47_inventario_admin', listaActualizadaLocal);
 
     const productoObj = {
@@ -2091,7 +2097,7 @@ function AdminDashboard() {
       liquidacion: productoLocalMapeado.liquidacion
     };
 
-    const { error } = await supabase.from('productos').upsert([productoObj]);
+    const error = await enviarUpsertPorLotes('productos', [productoObj]);
 
     if (error) {
       alert('La pieza quedó guardada localmente y no se perdió, pero hubo un aviso al sincronizar con Supabase: ' + error.message);
@@ -2105,18 +2111,18 @@ function AdminDashboard() {
       setEditandoProductoId(null);
     }
 
-    setNuevoProd({ 
-      sku: '', 
-      barcode: '', 
-      nombre: '', 
+    setNuevoProd({
+      sku: '',
+      barcode: '',
+      nombre: '',
       categoria: categoriasBase[0] || 'Anillos',
       color: '',
       bano: 'Sin baño',
-      precioMinorista: 0, 
+      precioMinorista: 0,
       tipoPrecioMayorista: 'gramo',
       precioPiezaMayorista: 0,
-      fotos: [], 
-      variantes: [{ medida: 'Talla 6', peso: 0, stock: 0, sku: '', barcode: '' }] 
+      fotos: [],
+      variantes: [{ medida: 'Talla 6', peso: 0, stock: 0, sku: '', barcode: '' }]
     });
   };
 
@@ -2131,6 +2137,7 @@ function AdminDashboard() {
 
       const filtrados = productos.filter((p: any) => p.id !== id);
       setProductos(filtrados);
+      productosRef.current = filtrados;
       guardarEnLocalSeguro('ag47_inventario_admin', filtrados);
       alert('Producto eliminado correctamente.');
     }
@@ -2173,11 +2180,11 @@ function AdminDashboard() {
     const cumpleStock = filtroEstadoStock === 'Disponibles'
       ? totalStock > 0
       : (filtroEstadoStock === 'Todos' || estadoObj.texto === filtroEstadoStock);
-    
+
     const textoBusqueda = busquedaProducto.toLowerCase().trim();
-    const cumpleBusqueda = !textoBusqueda || 
-      (p.nombre && p.nombre.toLowerCase().includes(textoBusqueda)) || 
-      (p.sku && p.sku.toLowerCase().includes(textoBusqueda)) || 
+    const cumpleBusqueda = !textoBusqueda ||
+      (p.nombre && p.nombre.toLowerCase().includes(textoBusqueda)) ||
+      (p.sku && p.sku.toLowerCase().includes(textoBusqueda)) ||
       (p.barcode && p.barcode.toLowerCase().includes(textoBusqueda)) ||
       (p.color && p.color.toLowerCase().includes(textoBusqueda)) ||
       (p.bano && p.bano.toLowerCase().includes(textoBusqueda)) ||
@@ -2188,7 +2195,7 @@ function AdminDashboard() {
 
   return (
     <div className="flex h-screen bg-slate-950 text-slate-100 font-sans overflow-hidden">
-      
+
       {/* MENÚ LATERAL */}
       <aside className="w-64 bg-slate-900 border-r border-slate-800 p-4 flex flex-col justify-between select-none">
         <div>
@@ -2295,7 +2302,7 @@ function AdminDashboard() {
             </button>
           </div>
         )}
-        
+
         {/* PEDIDOS */}
         {seccion === 'pedidos' && (
           <div className="space-y-6 max-w-5xl">
@@ -2412,8 +2419,8 @@ function AdminDashboard() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        <select 
-                          value={ped.estado} 
+                        <select
+                          value={ped.estado}
                           onChange={(e) => cambiarEstadoPedidoDirecto(ped.id, e.target.value)}
                           className="p-1.5 rounded font-bold text-xs bg-slate-950 border border-slate-700 text-amber-400"
                         >
@@ -2489,108 +2496,108 @@ function AdminDashboard() {
 
                   <div className="space-y-3">
                     <p className="font-bold uppercase text-amber-400">Artículos Solicitados y Disponibilidad:</p>
-                    
+
                     {(pedidoDetalleModal.items || []).map((item: any) => {
                       const { foto, variante } = obtenerFotoYVarianteItemPedido(item);
                       const dispActual = item.cantidadDisponible !== undefined ? Number(item.cantidadDisponible) : Number(item.cantidadSolicitada || 0);
                       return (
-                      <div key={item.id} className="bg-slate-950 border border-slate-800 p-3.5 rounded-lg space-y-3">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex items-center space-x-3">
-                            <img
-                              src={foto}
-                              alt={item.nombre}
-                              className="w-14 h-14 object-cover rounded-lg border border-slate-700 shrink-0 bg-slate-900"
-                            />
-                            <div>
-                              <p className="font-bold text-white text-sm">{item.nombre}</p>
-                              {variante && (
-                                <p className="text-amber-300 text-[11px] font-semibold">Variante: {variante}</p>
-                              )}
-                              <p className="text-slate-400 text-[11px]">Peso: {item.peso}g | Solicitados: <strong className="text-amber-400">{item.cantidadSolicitada}</strong></p>
+                        <div key={item.id} className="bg-slate-950 border border-slate-800 p-3.5 rounded-lg space-y-3">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-center space-x-3">
+                              <img
+                                src={foto}
+                                alt={item.nombre}
+                                className="w-14 h-14 object-cover rounded-lg border border-slate-700 shrink-0 bg-slate-900"
+                              />
+                              <div>
+                                <p className="font-bold text-white text-sm">{item.nombre}</p>
+                                {variante && (
+                                  <p className="text-amber-300 text-[11px] font-semibold">Variante: {variante}</p>
+                                )}
+                                <p className="text-slate-400 text-[11px]">Peso: {item.peso}g | Solicitados: <strong className="text-amber-400">{item.cantidadSolicitada}</strong></p>
+                              </div>
                             </div>
                           </div>
-                        </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-900">
-                          <div className="flex items-center space-x-2">
-                            <span className="text-slate-400 font-bold uppercase text-[10px]">Estado:</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const itemsActualizados = pedidoDetalleModal.items.map((it: any) =>
-                                  it.id === item.id
-                                    ? {
-                                        ...it,
-                                        estado: 'Disponible',
-                                        cantidadDisponible: Number(it.cantidadDisponible || 0) > 0 ? Number(it.cantidadDisponible) : Number(it.cantidadSolicitada || 1)
-                                      }
-                                    : it
-                                );
-                                setPedidoDetalleModal({ ...pedidoDetalleModal, items: itemsActualizados });
-                              }}
-                              className={`px-3 py-1 rounded font-bold text-[10px] transition ${
-                                item.estado === 'Disponible' ? 'bg-emerald-600 text-white shadow' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
-                              }`}
-                            >
-                              ✓ Disponible
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const itemsActualizados = pedidoDetalleModal.items.map((it: any) => 
-                                  it.id === item.id ? { ...it, estado: 'Agotado', cantidadDisponible: 0 } : it
-                                );
-                                setPedidoDetalleModal({ ...pedidoDetalleModal, items: itemsActualizados });
-                              }}
-                              className={`px-3 py-1 rounded font-bold text-[10px] transition ${
-                                item.estado === 'Agotado' ? 'bg-rose-600 text-white shadow' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
-                              }`}
-                            >
-                              ✕ Agotado
-                            </button>
-                          </div>
-
-                          <div className="flex items-center space-x-2">
-                            <span className="text-slate-400 font-bold uppercase text-[10px]">Piezas Disponibles:</span>
-                            <div className="inline-flex items-center border border-slate-700 rounded bg-slate-900">
+                          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-900">
+                            <div className="flex items-center space-x-2">
+                              <span className="text-slate-400 font-bold uppercase text-[10px]">Estado:</span>
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const actual = dispActual;
-                                  const nuevaCant = Math.max(0, actual - 1);
-                                  const itemsActualizados = pedidoDetalleModal.items.map((it: any) => 
-                                    it.id === item.id ? { ...it, cantidadDisponible: nuevaCant, estado: nuevaCant === 0 ? 'Agotado' : 'Disponible' } : it
+                                  const itemsActualizados = pedidoDetalleModal.items.map((it: any) =>
+                                    it.id === item.id
+                                      ? {
+                                          ...it,
+                                          estado: 'Disponible',
+                                          cantidadDisponible: Number(it.cantidadDisponible || 0) > 0 ? Number(it.cantidadDisponible) : Number(it.cantidadSolicitada || 1)
+                                        }
+                                      : it
                                   );
                                   setPedidoDetalleModal({ ...pedidoDetalleModal, items: itemsActualizados });
                                 }}
-                                className="px-2.5 py-1 text-slate-300 hover:bg-slate-800 font-bold"
+                                className={`px-3 py-1 rounded font-bold text-[10px] transition ${
+                                  item.estado === 'Disponible' ? 'bg-emerald-600 text-white shadow' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
+                                }`}
                               >
-                                ◀
+                                ✓ Disponible
                               </button>
-                              
-                              <span className="px-3 font-mono font-bold text-amber-400">
-                                {dispActual}
-                              </span>
-                              
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const actual = dispActual;
-                                  const nuevaCant = actual + 1;
-                                  const itemsActualizados = pedidoDetalleModal.items.map((it: any) => 
-                                    it.id === item.id ? { ...it, cantidadDisponible: nuevaCant, estado: 'Disponible' } : it
+                                  const itemsActualizados = pedidoDetalleModal.items.map((it: any) =>
+                                    it.id === item.id ? { ...it, estado: 'Agotado', cantidadDisponible: 0 } : it
                                   );
                                   setPedidoDetalleModal({ ...pedidoDetalleModal, items: itemsActualizados });
                                 }}
-                                className="px-2.5 py-1 text-slate-300 hover:bg-slate-800 font-bold"
+                                className={`px-3 py-1 rounded font-bold text-[10px] transition ${
+                                  item.estado === 'Agotado' ? 'bg-rose-600 text-white shadow' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
+                                }`}
                               >
-                                ▶
+                                ✕ Agotado
                               </button>
+                            </div>
+
+                            <div className="flex items-center space-x-2">
+                              <span className="text-slate-400 font-bold uppercase text-[10px]">Piezas Disponibles:</span>
+                              <div className="inline-flex items-center border border-slate-700 rounded bg-slate-900">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const actual = dispActual;
+                                    const nuevaCant = Math.max(0, actual - 1);
+                                    const itemsActualizados = pedidoDetalleModal.items.map((it: any) =>
+                                      it.id === item.id ? { ...it, cantidadDisponible: nuevaCant, estado: nuevaCant === 0 ? 'Agotado' : 'Disponible' } : it
+                                    );
+                                    setPedidoDetalleModal({ ...pedidoDetalleModal, items: itemsActualizados });
+                                  }}
+                                  className="px-2.5 py-1 text-slate-300 hover:bg-slate-800 font-bold"
+                                >
+                                  ◀
+                                </button>
+
+                                <span className="px-3 font-mono font-bold text-amber-400">
+                                  {dispActual}
+                                </span>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const actual = dispActual;
+                                    const nuevaCant = actual + 1;
+                                    const itemsActualizados = pedidoDetalleModal.items.map((it: any) =>
+                                      it.id === item.id ? { ...it, cantidadDisponible: nuevaCant, estado: 'Disponible' } : it
+                                    );
+                                    setPedidoDetalleModal({ ...pedidoDetalleModal, items: itemsActualizados });
+                                  }}
+                                  className="px-2.5 py-1 text-slate-300 hover:bg-slate-800 font-bold"
+                                >
+                                  ▶
+                                </button>
+                              </div>
                             </div>
                           </div>
                         </div>
-                      </div>
                       );
                     })}
                   </div>
@@ -3030,27 +3037,27 @@ function AdminDashboard() {
 
                       <div className="flex items-center gap-2 flex-wrap">
                         {m.estado === 'Autorizada' && (
-                          <button 
+                          <button
                             onClick={() => enviarAccesosWhatsapp(m)}
                             className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-3 py-1.5 rounded text-[10px] transition flex items-center space-x-1"
                           >
                             <span>💬 Enviar Accesos WhatsApp</span>
                           </button>
                         )}
-                        <button 
-                          onClick={() => cambiarEstado(m.id, m.estado === 'Autorizada' ? 'Suspendida' : 'Autorizada')} 
+                        <button
+                          onClick={() => cambiarEstado(m.id, m.estado === 'Autorizada' ? 'Suspendida' : 'Autorizada')}
                           className={`px-3 py-1.5 rounded font-bold text-[10px] transition ${m.estado === 'Autorizada' ? 'bg-rose-600 hover:bg-rose-500 text-white' : 'bg-emerald-600 hover:bg-emerald-500 text-white'}`}
                         >
                           {m.estado === 'Autorizada' ? '🔴 Suspender Cuenta' : '🟢 Habilitar Cuenta'}
                         </button>
-                        <button 
+                        <button
                           onClick={() => eliminarClienteSupabase(m.id, m.nombre)}
                           className="bg-rose-800 hover:bg-rose-700 text-white font-bold px-3 py-1.5 rounded text-[10px] transition"
                         >
                           🗑️ Eliminar Cliente
                         </button>
-                        <button 
-                          onClick={() => setClienteDesplegadoId(estaDesplegado ? null : m.id)} 
+                        <button
+                          onClick={() => setClienteDesplegadoId(estaDesplegado ? null : m.id)}
                           className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-3 py-1.5 rounded text-xs transition"
                         >
                           {estaDesplegado ? '▲ Ocultar Ajustes' : '▼ Editar Tarifas y Crédito'}
@@ -3065,9 +3072,9 @@ function AdminDashboard() {
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
                               <label className="block text-slate-400 mb-1">Usuario de Acceso:</label>
-                              <input 
-                                type="text" 
-                                value={m.usuario || ''} 
+                              <input
+                                type="text"
+                                value={m.usuario || ''}
                                 onChange={(e) => {
                                   const val = e.target.value;
                                   setMayoristas(mayoristas.map((item: any) => item.id === m.id ? { ...item, usuario: val } : item));
@@ -3077,9 +3084,9 @@ function AdminDashboard() {
                             </div>
                             <div>
                               <label className="block text-slate-400 mb-1">Contraseña:</label>
-                              <input 
-                                type="text" 
-                                value={m.password || ''} 
+                              <input
+                                type="text"
+                                value={m.password || ''}
                                 onChange={(e) => {
                                   const val = e.target.value;
                                   setMayoristas(mayoristas.map((item: any) => item.id === m.id ? { ...item, password: val } : item));
@@ -3098,9 +3105,9 @@ function AdminDashboard() {
                               return (
                                 <div key={cat} className="bg-slate-900 p-2.5 rounded border border-slate-800 text-center space-y-1">
                                   <span className="text-[10px] text-slate-400 uppercase block font-bold">{cat}</span>
-                                  <input 
-                                    type="number" 
-                                    value={precioActual} 
+                                  <input
+                                    type="number"
+                                    value={precioActual}
                                     onChange={(e) => cambiarPrecioCategoria(m.id, cat, Number(e.target.value))}
                                     className="w-full p-1.5 bg-slate-950 border border-slate-700 rounded text-center text-amber-400 font-bold"
                                   />
@@ -3113,9 +3120,9 @@ function AdminDashboard() {
                         <div className="space-y-3 pt-2">
                           <h4 className="font-bold text-amber-400 uppercase text-[11px] border-b border-slate-800 pb-1">💳 Configuración de Crédito & Saldo en Uso</h4>
                           <div className="flex items-center space-x-3 bg-slate-900 p-3 rounded border border-slate-800">
-                            <input 
-                              type="checkbox" 
-                              checked={m.tieneCredito} 
+                            <input
+                              type="checkbox"
+                              checked={m.tieneCredito}
                               onChange={(e) => actualizarCreditoCliente(m.id, 'tieneCredito', e.target.checked)}
                               className="w-4 h-4 rounded text-amber-500"
                             />
@@ -3126,27 +3133,27 @@ function AdminDashboard() {
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                               <div>
                                 <label className="block text-slate-400 mb-1">Límite Autorizado (Q):</label>
-                                <input 
-                                  type="number" 
-                                  value={m.limiteCredito} 
+                                <input
+                                  type="number"
+                                  value={m.limiteCredito}
                                   onChange={(e) => actualizarCreditoCliente(m.id, 'limiteCredito', Number(e.target.value))}
                                   className="w-full p-2 bg-slate-900 border border-slate-800 rounded text-white font-bold"
                                 />
                               </div>
                               <div>
                                 <label className="block text-slate-400 mb-1">Saldo en Deuda / En Uso (Q):</label>
-                                <input 
-                                  type="number" 
-                                  value={m.saldoDeuda || 0} 
+                                <input
+                                  type="number"
+                                  value={m.saldoDeuda || 0}
                                   onChange={(e) => actualizarCreditoCliente(m.id, 'saldoDeuda', Number(e.target.value))}
                                   className="w-full p-2 bg-slate-900 border border-amber-500/60 rounded text-amber-400 font-bold font-mono"
                                 />
                               </div>
                               <div>
                                 <label className="block text-slate-400 mb-1">Plazo de Días:</label>
-                                <input 
-                                  type="number" 
-                                  value={m.diasCredito} 
+                                <input
+                                  type="number"
+                                  value={m.diasCredito}
                                   onChange={(e) => actualizarCreditoCliente(m.id, 'diasCredito', Number(e.target.value))}
                                   className="w-full p-2 bg-slate-900 border border-slate-800 rounded text-white font-bold"
                                 />
@@ -3156,7 +3163,7 @@ function AdminDashboard() {
                         </div>
 
                         <div className="pt-2 flex justify-end">
-                          <button 
+                          <button
                             onClick={() => guardarClienteEnSupabase(m)}
                             className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-6 py-2.5 rounded uppercase tracking-wider text-xs shadow transition"
                           >
@@ -3215,7 +3222,7 @@ function AdminDashboard() {
 
             <div className="space-y-4">
               <h3 className="font-bold uppercase text-amber-400 text-xs">📊 Desempeño y Cierres del Mes por Vendedor</h3>
-              
+
               {vendedores.map((vend: any) => (
                 <div key={vend.id} className="bg-slate-900 border border-slate-800 p-5 rounded-xl space-y-4 text-xs">
                   <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-slate-800 pb-3">
@@ -3229,7 +3236,7 @@ function AdminDashboard() {
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <button 
+                      <button
                         onClick={() => eliminarVendedor(vend.id)}
                         className="bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white font-bold px-3 py-1.5 rounded transition"
                       >
@@ -3241,9 +3248,9 @@ function AdminDashboard() {
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
                     <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 text-center space-y-1">
                       <span className="text-[10px] text-slate-400 uppercase block font-bold">Ventas Cerradas</span>
-                      <input 
-                        type="number" 
-                        value={vend.ventasRealizadas} 
+                      <input
+                        type="number"
+                        value={vend.ventasRealizadas}
                         onChange={(e) => actualizarMetricaVendedor(vend.id, 'ventasRealizadas', Number(e.target.value))}
                         className="w-full p-1 bg-slate-900 border border-slate-700 rounded text-center text-white font-bold text-sm"
                       />
@@ -3251,9 +3258,9 @@ function AdminDashboard() {
 
                     <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 text-center space-y-1">
                       <span className="text-[10px] text-slate-400 uppercase block font-bold">Piezas Totales</span>
-                      <input 
-                        type="number" 
-                        value={vend.totalPiezas || (vend.ventasRealizadas * 3)} 
+                      <input
+                        type="number"
+                        value={vend.totalPiezas || (vend.ventasRealizadas * 3)}
                         onChange={(e) => actualizarMetricaVendedor(vend.id, 'totalPiezas', Number(e.target.value))}
                         className="w-full p-1 bg-slate-900 border border-slate-700 rounded text-center text-amber-400 font-bold text-sm"
                       />
@@ -3261,10 +3268,10 @@ function AdminDashboard() {
 
                     <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 text-center space-y-1">
                       <span className="text-[10px] text-slate-400 uppercase block font-bold">Gramos Totales</span>
-                      <input 
-                        type="number" 
+                      <input
+                        type="number"
                         step="0.1"
-                        value={vend.totalGramos || (vend.ventasRealizadas * 24.5)} 
+                        value={vend.totalGramos || (vend.ventasRealizadas * 24.5)}
                         onChange={(e) => actualizarMetricaVendedor(vend.id, 'totalGramos', Number(e.target.value))}
                         className="w-full p-1 bg-slate-900 border border-slate-700 rounded text-center text-amber-400 font-bold text-sm"
                       />
@@ -3272,9 +3279,9 @@ function AdminDashboard() {
 
                     <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 text-center space-y-1">
                       <span className="text-[10px] text-slate-400 uppercase block font-bold">Total Dinero (Q)</span>
-                      <input 
-                        type="number" 
-                        value={vend.totalVendido} 
+                      <input
+                        type="number"
+                        value={vend.totalVendido}
                         onChange={(e) => actualizarMetricaVendedor(vend.id, 'totalVendido', Number(e.target.value))}
                         className="w-full p-1 bg-slate-900 border border-slate-700 rounded text-center text-emerald-400 font-bold text-sm"
                       />
@@ -3282,9 +3289,9 @@ function AdminDashboard() {
 
                     <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 text-center space-y-1">
                       <span className="text-[10px] text-slate-400 uppercase block font-bold">Clientes Atendidos</span>
-                      <input 
-                        type="number" 
-                        value={vend.clientesAtendidos || (vend.ventasRealizadas + 2)} 
+                      <input
+                        type="number"
+                        value={vend.clientesAtendidos || (vend.ventasRealizadas + 2)}
                         onChange={(e) => actualizarMetricaVendedor(vend.id, 'clientesAtendidos', Number(e.target.value))}
                         className="w-full p-1 bg-slate-900 border border-slate-700 rounded text-center text-white font-bold text-sm"
                       />
@@ -3292,9 +3299,9 @@ function AdminDashboard() {
 
                     <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 text-center space-y-1">
                       <span className="text-[10px] text-slate-400 uppercase block font-bold">Clientes Nuevos</span>
-                      <input 
-                        type="number" 
-                        value={vend.clientesNuevos || Math.max(1, Math.floor(vend.ventasRealizadas / 3))} 
+                      <input
+                        type="number"
+                        value={vend.clientesNuevos || Math.max(1, Math.floor(vend.ventasRealizadas / 3))}
                         onChange={(e) => actualizarMetricaVendedor(vend.id, 'clientesNuevos', Number(e.target.value))}
                         className="w-full p-1 bg-slate-900 border border-slate-700 rounded text-center text-blue-400 font-bold text-sm"
                       />
@@ -3357,16 +3364,16 @@ function AdminDashboard() {
 
             <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex items-center space-x-3">
               <span className="text-amber-400 text-sm font-bold">🔍</span>
-              <input 
-                type="text" 
-                placeholder="Buscar producto por nombre, SKU o código de barras..." 
-                value={busquedaProducto} 
-                onChange={(e) => setBusquedaProducto(e.target.value)} 
+              <input
+                type="text"
+                placeholder="Buscar producto por nombre, SKU o código de barras..."
+                value={busquedaProducto}
+                onChange={(e) => setBusquedaProducto(e.target.value)}
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-xs text-white focus:outline-none focus:border-amber-500 font-mono"
               />
               {busquedaProducto && (
-                <button 
-                  onClick={() => setBusquedaProducto('')} 
+                <button
+                  onClick={() => setBusquedaProducto('')}
                   className="bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 py-2 rounded-lg text-xs font-bold"
                 >
                   Limpiar
@@ -3376,14 +3383,14 @@ function AdminDashboard() {
 
             <div className="bg-slate-900 border border-slate-800 p-5 rounded-xl space-y-4 text-xs">
               <h3 className="font-bold uppercase text-amber-400 border-b border-slate-800 pb-2">📂 Administración de Categorías del Catálogo (Sincronizado Supabase)</h3>
-              
+
               <form onSubmit={agregarCategoria} className="flex gap-2">
-                <input 
-                  type="text" 
-                  placeholder="Nueva categoría (ej. Relojes)" 
-                  value={nuevaCatInput} 
-                  onChange={(e) => setNuevaCatInput(e.target.value)} 
-                  className="p-2 bg-slate-950 border border-slate-800 rounded text-white flex-1" 
+                <input
+                  type="text"
+                  placeholder="Nueva categoría (ej. Relojes)"
+                  value={nuevaCatInput}
+                  onChange={(e) => setNuevaCatInput(e.target.value)}
+                  className="p-2 bg-slate-950 border border-slate-800 rounded text-white flex-1"
                 />
                 <button type="submit" className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-4 py-2 rounded uppercase">
                   ＋ Crear Categoría
@@ -3395,10 +3402,10 @@ function AdminDashboard() {
                   <div key={cat} className="bg-slate-950 border border-slate-800 p-2 rounded-lg flex items-center space-x-2">
                     {editandoCategoriaIndex === index ? (
                       <div className="flex items-center space-x-1">
-                        <input 
-                          type="text" 
-                          value={nombreCatEditada} 
-                          onChange={(e) => setNombreCatEditada(e.target.value)} 
+                        <input
+                          type="text"
+                          value={nombreCatEditada}
+                          onChange={(e) => setNombreCatEditada(e.target.value)}
                           className="p-1 bg-slate-900 border border-amber-500 rounded text-amber-400 w-28"
                           autoFocus
                         />
@@ -3423,19 +3430,19 @@ function AdminDashboard() {
                   {editandoProductoId !== null ? '✏️ Editando Joya ID: ' + editandoProductoId : '＋ Registrar Joya en Supabase'}
                 </h3>
                 {editandoProductoId !== null && (
-                  <button 
-                    type="button" 
+                  <button
+                    type="button"
                     onClick={() => {
                       setEditandoProductoId(null);
                       setNuevoProd({ sku: '', barcode: '', nombre: '', categoria: categoriasBase[0], color: '', bano: 'Sin baño', precioMinorista: 0, tipoPrecioMayorista: 'gramo', precioPiezaMayorista: 0, fotos: [], variantes: [{ medida: 'Talla 6', peso: 0, stock: 0, sku: '', barcode: '' }] });
-                    }} 
+                    }}
                     className="text-rose-400 font-bold hover:underline"
                   >
                     Cancelar Edición
                   </button>
                 )}
               </div>
-              
+
               <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
                 <input type="text" placeholder="SKU General" value={nuevoProd.sku} onChange={(e) => setNuevoProd({ ...nuevoProd, sku: e.target.value })} className="p-2 bg-slate-950 border border-slate-800 rounded text-white" required />
                 <input type="text" placeholder="Código de Barras General" value={nuevoProd.barcode} onChange={(e) => setNuevoProd({ ...nuevoProd, barcode: e.target.value })} className="p-2 bg-slate-950 border border-slate-800 rounded text-amber-400 font-mono" />
@@ -3457,15 +3464,15 @@ function AdminDashboard() {
               <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-3">
                 <label className="block font-bold text-amber-400 uppercase text-[11px]">Modalidad de Precio Mayorista *</label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div 
+                  <div
                     onClick={() => setNuevoProd({ ...nuevoProd, tipoPrecioMayorista: 'gramo' })}
                     className={`p-3 rounded-lg border cursor-pointer flex items-center space-x-3 transition ${nuevoProd.tipoPrecioMayorista === 'gramo' ? 'border-amber-500 bg-amber-500/10' : 'border-slate-800 bg-slate-900'}`}
                   >
-                    <input 
-                      type="radio" 
-                      name="tipoPrecioMay" 
-                      checked={nuevoProd.tipoPrecioMayorista === 'gramo'} 
-                      onChange={() => setNuevoProd({ ...nuevoProd, tipoPrecioMayorista: 'gramo' })} 
+                    <input
+                      type="radio"
+                      name="tipoPrecioMay"
+                      checked={nuevoProd.tipoPrecioMayorista === 'gramo'}
+                      onChange={() => setNuevoProd({ ...nuevoProd, tipoPrecioMayorista: 'gramo' })}
                     />
                     <div>
                       <span className="font-bold text-white block">Calcular por Gramo</span>
@@ -3473,15 +3480,15 @@ function AdminDashboard() {
                     </div>
                   </div>
 
-                  <div 
+                  <div
                     onClick={() => setNuevoProd({ ...nuevoProd, tipoPrecioMayorista: 'pieza' })}
                     className={`p-3 rounded-lg border cursor-pointer flex items-center space-x-3 transition ${nuevoProd.tipoPrecioMayorista === 'pieza' ? 'border-amber-500 bg-amber-500/10' : 'border-slate-800 bg-slate-900'}`}
                   >
-                    <input 
-                      type="radio" 
-                      name="tipoPrecioMay" 
-                      checked={nuevoProd.tipoPrecioMayorista === 'pieza'} 
-                      onChange={() => setNuevoProd({ ...nuevoProd, tipoPrecioMayorista: 'pieza' })} 
+                    <input
+                      type="radio"
+                      name="tipoPrecioMay"
+                      checked={nuevoProd.tipoPrecioMayorista === 'pieza'}
+                      onChange={() => setNuevoProd({ ...nuevoProd, tipoPrecioMayorista: 'pieza' })}
                     />
                     <div>
                       <span className="font-bold text-white block">Precio Fijo por Pieza</span>
@@ -3493,11 +3500,11 @@ function AdminDashboard() {
                 {nuevoProd.tipoPrecioMayorista === 'pieza' && (
                   <div className="pt-2">
                     <label className="block text-slate-300 font-bold mb-1">Precio Fijo Mayorista por Pieza (Q) *</label>
-                    <input 
-                      type="number" 
-                      placeholder="Ej. 150.00" 
-                      value={nuevoProd.precioPiezaMayorista || ''} 
-                      onChange={(e) => setNuevoProd({ ...nuevoProd, precioPiezaMayorista: Number(e.target.value) })} 
+                    <input
+                      type="number"
+                      placeholder="Ej. 150.00"
+                      value={nuevoProd.precioPiezaMayorista || ''}
+                      onChange={(e) => setNuevoProd({ ...nuevoProd, precioPiezaMayorista: Number(e.target.value) })}
                       className="w-full max-w-xs p-2.5 bg-slate-900 border border-amber-500 rounded text-amber-400 font-bold"
                       required={nuevoProd.tipoPrecioMayorista === 'pieza'}
                     />
@@ -3508,11 +3515,11 @@ function AdminDashboard() {
               <div className="space-y-3 pt-2 border-t border-slate-800">
                 <label className="block font-bold text-amber-400 uppercase text-[11px]">Multimedia *</label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div 
-                    onClick={() => { 
-                      setTipoSeleccionPortada(null); 
-                      setImagenesSeleccionadasTemp(nuevoProd.fotos); 
-                      setModalGaleriaAbierto(true); 
+                  <div
+                    onClick={() => {
+                      setTipoSeleccionPortada(null);
+                      setImagenesSeleccionadasTemp(nuevoProd.fotos);
+                      setModalGaleriaAbierto(true);
                     }}
                     className="py-4 px-3 border-2 border-dashed border-amber-500/40 bg-slate-950 hover:bg-slate-900 rounded-xl text-center flex flex-col items-center justify-center space-y-1 cursor-pointer transition"
                   >
@@ -3541,47 +3548,47 @@ function AdminDashboard() {
                 </div>
                 {nuevoProd.variantes.map((v, idx) => (
                   <div key={idx} className="grid grid-cols-1 sm:grid-cols-5 gap-2 bg-slate-950 p-2.5 rounded border border-slate-800 items-center">
-                    <input 
-                      type="text" 
-                      placeholder="Medida (ej. Talla 6)" 
-                      value={v.medida} 
-                      onChange={(e) => actualizarVarianteForm(idx, 'medida', e.target.value)} 
-                      className="p-1.5 bg-slate-900 rounded text-white" 
+                    <input
+                      type="text"
+                      placeholder="Medida (ej. Talla 6)"
+                      value={v.medida}
+                      onChange={(e) => actualizarVarianteForm(idx, 'medida', e.target.value)}
+                      className="p-1.5 bg-slate-900 rounded text-white"
                     />
-                    <input 
-                      type="number" 
-                      step="0.1" 
-                      placeholder="Peso (g)" 
-                      value={v.peso || ''} 
-                      onChange={(e) => actualizarVarianteForm(idx, 'peso', Number(e.target.value))} 
-                      className="p-1.5 bg-slate-900 rounded text-white" 
+                    <input
+                      type="number"
+                      step="0.1"
+                      placeholder="Peso (g)"
+                      value={v.peso || ''}
+                      onChange={(e) => actualizarVarianteForm(idx, 'peso', Number(e.target.value))}
+                      className="p-1.5 bg-slate-900 rounded text-white"
                     />
-                    <input 
-                      type="number" 
-                      placeholder="Stock" 
-                      value={v.stock || ''} 
-                      onChange={(e) => actualizarVarianteForm(idx, 'stock', Number(e.target.value))} 
-                      className="p-1.5 bg-slate-900 rounded text-white" 
-                      required 
+                    <input
+                      type="number"
+                      placeholder="Stock"
+                      value={v.stock || ''}
+                      onChange={(e) => actualizarVarianteForm(idx, 'stock', Number(e.target.value))}
+                      className="p-1.5 bg-slate-900 rounded text-white"
+                      required
                     />
-                    <input 
-                      type="text" 
-                      placeholder="SKU Variante (Opcional)" 
-                      value={v.sku || ''} 
-                      onChange={(e) => actualizarVarianteForm(idx, 'sku', e.target.value)} 
-                      className="p-1.5 bg-slate-900 rounded text-white font-mono text-[11px]" 
+                    <input
+                      type="text"
+                      placeholder="SKU Variante (Opcional)"
+                      value={v.sku || ''}
+                      onChange={(e) => actualizarVarianteForm(idx, 'sku', e.target.value)}
+                      className="p-1.5 bg-slate-900 rounded text-white font-mono text-[11px]"
                     />
                     <div className="flex gap-1 items-center">
-                      <input 
-                        type="text" 
-                        placeholder="Código de Barras" 
-                        value={v.barcode || ''} 
-                        onChange={(e) => actualizarVarianteForm(idx, 'barcode', e.target.value)} 
-                        className="w-full p-1.5 bg-slate-900 rounded text-amber-400 font-mono text-[11px]" 
+                      <input
+                        type="text"
+                        placeholder="Código de Barras"
+                        value={v.barcode || ''}
+                        onChange={(e) => actualizarVarianteForm(idx, 'barcode', e.target.value)}
+                        className="w-full p-1.5 bg-slate-900 rounded text-amber-400 font-mono text-[11px]"
                       />
                       {nuevoProd.variantes.length > 1 && (
-                        <button 
-                          type="button" 
+                        <button
+                          type="button"
                           onClick={() => {
                             const nuevasVar = nuevoProd.variantes.filter((_, i) => i !== idx);
                             setNuevoProd({ ...nuevoProd, variantes: nuevasVar });
@@ -3627,7 +3634,7 @@ function AdminDashboard() {
                           {p.color ? `Color: ${p.color} | ` : ''}Baño: <span className="text-amber-300 font-semibold">{p.bano || 'Sin baño'}</span>
                         </p>
                         <p className="font-bold text-emerald-400">Precio: Q{p.precioMinorista} {p.tipoPrecioMayorista === 'pieza' ? `| Mayoreo Pieza: Q${p.precioPiezaMayorista}` : '| Mayoreo: Por Gramo'}</p>
-                        
+
                         {p.variantes && p.variantes.length > 0 && (
                           <div className="pt-2 border-t border-slate-800 space-y-1">
                             <span className="text-[10px] uppercase font-bold text-slate-400 block">Variantes / Tallas:</span>
@@ -4078,9 +4085,9 @@ function AdminDashboard() {
           <div className="space-y-6 max-w-4xl text-xs">
             <h2 className="text-xl font-bold font-serif text-amber-400">Marca, Textos, Estilos, Direcciones, Teléfonos y Redes (Sincronizado Supabase)</h2>
             <p className="text-slate-400">Personaliza la apariencia, el contenido de la tienda y la información de contacto oficial.</p>
-            
+
             <div className="bg-slate-900 border border-slate-800 p-6 rounded-xl space-y-6">
-              
+
               <div className="space-y-3">
                 <h3 className="font-bold uppercase text-amber-400 border-b border-slate-800 pb-2">📝 Textos Principales de Portada</h3>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -4099,10 +4106,10 @@ function AdminDashboard() {
                 <h3 className="font-bold uppercase text-amber-400 border-b border-slate-800 pb-2">🏢 Edición Sección "Nosotros"</h3>
                 <div>
                   <label className="font-bold block mb-1 text-slate-300">Texto Institucional / Quiénes Somos:</label>
-                  <textarea 
-                    rows={4} 
-                    value={portada.nosotrosTexto} 
-                    onChange={(e) => setPortada({ ...portada, nosotrosTexto: e.target.value })} 
+                  <textarea
+                    rows={4}
+                    value={portada.nosotrosTexto}
+                    onChange={(e) => setPortada({ ...portada, nosotrosTexto: e.target.value })}
                     className="w-full p-2.5 bg-slate-950 border border-slate-800 rounded text-white leading-relaxed"
                   />
                 </div>
@@ -4111,7 +4118,7 @@ function AdminDashboard() {
               <div className="space-y-3">
                 <h3 className="font-bold uppercase text-amber-400 border-b border-slate-800 pb-2">🖼 Imágenes Institucionales (Logo y Banner)</h3>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  
+
                   <div className="space-y-2 bg-slate-950 p-4 rounded-xl border border-slate-800">
                     <label className="font-bold block text-slate-300">Logotipo de la Tienda:</label>
                     <div className="flex items-center space-x-3">
@@ -4124,7 +4131,7 @@ function AdminDashboard() {
                       </div>
                       <div className="flex-1 space-y-2">
                         <input type="text" value={portada.logoUrl} onChange={(e) => setPortada({ ...portada, logoUrl: e.target.value })} className="w-full p-2 bg-slate-900 border border-slate-800 rounded text-amber-400 font-mono text-[11px]" placeholder="URL del logo" />
-                        <button 
+                        <button
                           type="button"
                           onClick={() => {
                             setTipoSeleccionPortada('logo');
@@ -4151,7 +4158,7 @@ function AdminDashboard() {
                       </div>
                       <div className="flex-1 space-y-2">
                         <input type="text" value={portada.bannerUrl} onChange={(e) => setPortada({ ...portada, bannerUrl: e.target.value })} className="w-full p-2 bg-slate-900 border border-slate-800 rounded text-amber-400 font-mono text-[11px]" placeholder="URL del banner" />
-                        <button 
+                        <button
                           type="button"
                           onClick={() => {
                             setTipoSeleccionPortada('banner');
@@ -4203,23 +4210,23 @@ function AdminDashboard() {
                 <div className="space-y-2">
                   {portada.telefonos.map((tel: string, idx: number) => (
                     <div key={idx} className="flex gap-2">
-                      <input 
-                        type="text" 
-                        value={tel} 
+                      <input
+                        type="text"
+                        value={tel}
                         onChange={(e) => {
                           const nuevosTels = [...portada.telefonos];
                           nuevosTels[idx] = e.target.value;
                           setPortada({ ...portada, telefonos: nuevosTels });
-                        }} 
-                        className="flex-1 p-2 bg-slate-950 border border-slate-800 rounded text-white font-mono" 
+                        }}
+                        className="flex-1 p-2 bg-slate-950 border border-slate-800 rounded text-white font-mono"
                         placeholder="+502 0000-0000"
                       />
-                      <button 
-                        type="button" 
+                      <button
+                        type="button"
                         onClick={() => {
                           const nuevosTels = portada.telefonos.filter((_: any, i: number) => i !== idx);
                           setPortada({ ...portada, telefonos: nuevosTels });
-                        }} 
+                        }}
                         className="bg-rose-600/20 text-rose-400 px-3 py-1 rounded font-bold hover:bg-rose-600 hover:text-white transition"
                       >
                         Eliminar
@@ -4237,23 +4244,23 @@ function AdminDashboard() {
                 <div className="space-y-2">
                   {portada.direcciones.map((dir: string, idx: number) => (
                     <div key={idx} className="flex gap-2">
-                      <input 
-                        type="text" 
-                        value={dir} 
+                      <input
+                        type="text"
+                        value={dir}
                         onChange={(e) => {
                           const nuevasDirs = [...portada.direcciones];
                           nuevasDirs[idx] = e.target.value;
                           setPortada({ ...portada, direcciones: nuevasDirs });
-                        }} 
-                        className="flex-1 p-2 bg-slate-950 border border-slate-800 rounded text-white" 
+                        }}
+                        className="flex-1 p-2 bg-slate-950 border border-slate-800 rounded text-white"
                         placeholder="Ej. Zona 10, Ciudad de Guatemala"
                       />
-                      <button 
-                        type="button" 
+                      <button
+                        type="button"
                         onClick={() => {
                           const nuevasDirs = portada.direcciones.filter((_: any, i: number) => i !== idx);
                           setPortada({ ...portada, direcciones: nuevasDirs });
-                        }} 
+                        }}
                         className="bg-rose-600/20 text-rose-400 px-3 py-1 rounded font-bold hover:bg-rose-600 hover:text-white transition"
                       >
                         Eliminar
@@ -4299,7 +4306,7 @@ function AdminDashboard() {
       {modalGaleriaAbierto && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div className="bg-slate-900 rounded-2xl max-w-4xl w-full p-6 space-y-6 shadow-2xl border border-amber-500/40 max-h-[85vh] flex flex-col text-xs">
-            
+
             <div className="flex justify-between items-center border-b border-slate-800 pb-4">
               <div>
                 <h2 className="font-serif font-bold text-base text-amber-400">
@@ -4313,9 +4320,9 @@ function AdminDashboard() {
             </div>
 
             <div className="flex justify-between items-center gap-4">
-              <input 
-                type="text" 
-                placeholder="Buscar archivo..." 
+              <input
+                type="text"
+                placeholder="Buscar archivo..."
                 value={filtroGaleriaDrive}
                 onChange={e => setFiltroGaleriaDrive(e.target.value)}
                 className="w-full max-w-sm p-2 bg-slate-950 border border-slate-800 rounded text-white"
@@ -4329,7 +4336,7 @@ function AdminDashboard() {
                 .map((img: any) => {
                   const estaMarcada = imagenesSeleccionadasTemp.includes(img.url);
                   return (
-                    <div 
+                    <div
                       key={img.id}
                       onClick={() => {
                         if (tipoSeleccionPortada) {
@@ -4347,7 +4354,7 @@ function AdminDashboard() {
                       }`}
                     >
                       <img src={img.url} alt={img.nombre} className="absolute inset-0 w-full h-full object-cover" />
-                      
+
                       <div className="absolute top-3 right-3 w-6 h-6 rounded bg-slate-900/90 border border-slate-600 flex items-center justify-center shadow">
                         {estaMarcada && <span className="text-amber-400 font-bold text-xs">✓</span>}
                       </div>
@@ -4362,18 +4369,18 @@ function AdminDashboard() {
 
             <div className="border-t border-slate-800 pt-4 flex justify-end gap-3">
               <button onClick={() => { setModalGaleriaAbierto(false); setTipoSeleccionPortada(null); }} className="px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded font-bold uppercase">Cancelar</button>
-              <button 
+              <button
                 onClick={() => {
                   if (tipoSeleccionPortada === 'logo') {
                     setPortada({ ...portada, logoUrl: imagenesSeleccionadasTemp[0] || portada.logoUrl });
                   } else if (tipoSeleccionPortada === 'banner') {
                     setPortada({ ...portada, bannerUrl: imagenesSeleccionadasTemp[0] || portada.bannerUrl });
                   } else {
-                    setNuevoProd({...nuevoProd, fotos: imagenesSeleccionadasTemp});
+                    setNuevoProd({ ...nuevoProd, fotos: imagenesSeleccionadasTemp });
                   }
                   setModalGaleriaAbierto(false);
                   setTipoSeleccionPortada(null);
-                }} 
+                }}
                 className="px-6 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded font-bold uppercase tracking-wider shadow"
               >
                 {tipoSeleccionPortada ? 'Asignar Imagen' : `Insertar Seleccionadas (${imagenesSeleccionadasTemp.length})`}

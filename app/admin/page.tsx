@@ -591,7 +591,6 @@ function AdminDashboard() {
     }
   }, [loteLiquidacionIds]);
 
-  // CARGA PAGINADA POR BLOQUES DE 1,000 FILAS PARA SOPORTAR +5,000 DISEÑOS Y +10,000 UNIDADES
   useEffect(() => {
     const cargarProductosSupabase = async () => {
       let localesPrevios: any[] = [];
@@ -1238,42 +1237,279 @@ function AdminDashboard() {
     alert('¡Configuración de marca, textos y estilos guardada en Supabase con éxito!');
   };
 
+  // =========================================================================
+  // PEDIDOS: SIN DATOS QUEMADOS, NOTIFICACIÓN EN TIEMPO REAL, APROBACIÓN Y BAJA DE STOCK
+  // =========================================================================
   const [filtroEstadoPedido, setFiltroEstadoPedido] = useState('Todos');
-  const [pedidos, setPedidos] = useState(() => {
+  const [alertaNuevoPedido, setAlertaNuevoPedido] = useState<string | null>(null);
+  const [sonidoAlertaActivo, setSonidoAlertaActivo] = useState(true);
+  const idsPorRevisarVistosRef = useRef<Set<string>>(new Set());
+  const cargaInicialPedidosRef = useRef<boolean>(true);
+
+  const [pedidos, setPedidos] = useState<any[]>(() => {
     if (typeof window !== 'undefined') {
       const guardados = localStorage.getItem('ag47_pedidos_admin');
       if (guardados) {
-        try { return JSON.parse(guardados); } catch(e) {}
+        try {
+          const parsed = JSON.parse(guardados);
+          if (Array.isArray(parsed)) return parsed;
+        } catch (e) {}
       }
     }
-    return [
-      {
-        id: 1042,
-        cliente: 'María López',
-        tarifaG: 36,
-        estado: 'Pendiente de revisar',
-        fecha: '2026-09-24',
-        items: [
-          { id: 1, productoId: 101, nombre: 'Anillo Zirconia (Talla 7)', peso: 3.5, cantidadSolicitada: 2, cantidadDisponible: 2, estado: 'Disponible' },
-          { id: 2, productoId: 102, nombre: 'Cadena Escalera (50 cm)', peso: 12.0, cantidadSolicitada: 1, cantidadDisponible: 0, estado: 'Agotado' }
-        ]
-      },
-      {
-        id: 1043,
-        cliente: 'Marta Gómez',
-        tarifaG: 33,
-        estado: 'Por confirmar cambios',
-        fecha: '2026-09-23',
-        items: [
-          { id: 3, productoId: 101, nombre: 'Anillo Zirconia (Talla 6)', peso: 3.2, cantidadSolicitada: 5, cantidadDisponible: 3, estado: 'Disponible' }
-        ]
-      }
-    ];
+    return [];
+  });
+
+  const reproducirSonidoNotificacion = () => {
+    if (!sonidoAlertaActivo || typeof window === 'undefined') return;
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.35);
+    } catch (_) {}
+  };
+
+  const normalizarPedido = (p: any) => ({
+    ...p,
+    estado: p?.estado || 'Pendiente de revisar',
+    items: Array.isArray(p?.items) ? p.items : [],
+    inventarioDescontado: Boolean(p?.inventarioDescontado ?? p?.inventario_descontado ?? false)
   });
 
   useEffect(() => {
-    localStorage.setItem('ag47_pedidos_admin', JSON.stringify(pedidos));
+    const cargarPedidosSupabase = async () => {
+      const { data, error } = await supabase
+        .from('pedidos')
+        .select('*')
+        .order('id', { ascending: false });
+
+      if (!error && Array.isArray(data)) {
+        const mapeados = data.map(normalizarPedido);
+        setPedidos(mapeados);
+        guardarEnLocalSeguro('ag47_pedidos_admin', mapeados);
+
+        const porRevisar = mapeados.filter((p: any) => p.estado === 'Pendiente de revisar');
+        porRevisar.forEach((p: any) => idsPorRevisarVistosRef.current.add(String(p.id)));
+        if (porRevisar.length > 0 && cargaInicialPedidosRef.current) {
+          setAlertaNuevoPedido(
+            `Tienes ${porRevisar.length} pedido(s) pendiente(s) de revisar.`
+          );
+        }
+        cargaInicialPedidosRef.current = false;
+      } else {
+        cargaInicialPedidosRef.current = false;
+      }
+    };
+
+    cargarPedidosSupabase();
+
+    const canal = supabase
+      .channel('pedidos_admin_realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'pedidos' },
+        (payload: any) => {
+          if (payload.eventType === 'INSERT' && payload.new) {
+            const nuevo = normalizarPedido(payload.new);
+            setPedidos((prev: any[]) => {
+              const sinDup = prev.filter((item: any) => String(item.id) !== String(nuevo.id));
+              const actualizada = [nuevo, ...sinDup];
+              guardarEnLocalSeguro('ag47_pedidos_admin', actualizada);
+              return actualizada;
+            });
+            if (nuevo.estado === 'Pendiente de revisar' && !idsPorRevisarVistosRef.current.has(String(nuevo.id))) {
+              idsPorRevisarVistosRef.current.add(String(nuevo.id));
+              setAlertaNuevoPedido(`¡Nuevo pedido #${nuevo.id} de ${nuevo.cliente || 'Cliente'} pendiente de revisar!`);
+              reproducirSonidoNotificacion();
+            }
+          } else if (payload.eventType === 'UPDATE' && payload.new) {
+            const editado = normalizarPedido(payload.new);
+            setPedidos((prev: any[]) => {
+              const actualizada = prev.map((item: any) =>
+                String(item.id) === String(editado.id) ? editado : item
+              );
+              guardarEnLocalSeguro('ag47_pedidos_admin', actualizada);
+              return actualizada;
+            });
+          } else if (payload.eventType === 'DELETE' && payload.old) {
+            setPedidos((prev: any[]) => {
+              const actualizada = prev.filter((item: any) => String(item.id) !== String(payload.old.id));
+              guardarEnLocalSeguro('ag47_pedidos_admin', actualizada);
+              return actualizada;
+            });
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(canal);
+    };
+  }, []);
+
+  useEffect(() => {
+    guardarEnLocalSeguro('ag47_pedidos_admin', pedidos);
+    const sinVer = pedidos.filter(
+      (p: any) => p.estado === 'Pendiente de revisar' && !idsPorRevisarVistosRef.current.has(String(p.id))
+    );
+    if (sinVer.length > 0 && !cargaInicialPedidosRef.current) {
+      sinVer.forEach((p: any) => idsPorRevisarVistosRef.current.add(String(p.id)));
+      const ultimo = sinVer[0];
+      setAlertaNuevoPedido(`¡Nuevo pedido #${ultimo.id} de ${ultimo.cliente || 'Cliente'} pendiente de revisar!`);
+      reproducirSonidoNotificacion();
+    }
   }, [pedidos]);
+
+  const cantidadPedidosPorRevisar = pedidos.filter((p: any) => p.estado === 'Pendiente de revisar').length;
+  const cantidadPorConfirmarCliente = pedidos.filter((p: any) => p.estado === 'Por confirmar cambios').length;
+
+  const aplicarAjusteInventarioPorPedido = async (itemsPedido: any[], modo: 'descontar' | 'reintegrar') => {
+    if (!Array.isArray(itemsPedido) || itemsPedido.length === 0) return;
+
+    const productosAfectados = new Map<string, any>();
+    const listaActualizada = productos.map((prod: any) => {
+      let tocado = false;
+      const vars = Array.isArray(prod.variantes) ? [...prod.variantes] : [];
+
+      itemsPedido.forEach((it: any) => {
+        const cantBase = it.estado === 'Agotado'
+          ? 0
+          : Number(it.cantidadDisponible !== undefined && it.cantidadDisponible !== null ? it.cantidadDisponible : it.cantidadSolicitada || 0);
+        if (cantBase <= 0) return;
+
+        const matchProducto =
+          (it?.productoId && String(it.productoId) === String(prod.id)) ||
+          (it?.sku && prod.sku && String(it.sku).trim().toLowerCase() === String(prod.sku).trim().toLowerCase()) ||
+          (it?.nombre && prod.nombre && String(it.nombre).toLowerCase().startsWith(String(prod.nombre).toLowerCase()));
+
+        if (!matchProducto) return;
+        tocado = true;
+
+        const varianteTexto = (it?.variante || it?.medida || (typeof it?.nombre === 'string' && it.nombre.match(/\(([^)]+)\)/)?.[1]) || '')
+          .toString()
+          .trim()
+          .toLowerCase();
+
+        let idxVar = vars.findIndex((v: any) =>
+          (it?.varianteSku && v?.sku && String(v.sku).trim().toLowerCase() === String(it.varianteSku).trim().toLowerCase()) ||
+          (varianteTexto && v?.medida && String(v.medida).trim().toLowerCase() === varianteTexto)
+        );
+        if (idxVar === -1 && vars.length > 0) idxVar = 0;
+
+        if (idxVar !== -1 && vars[idxVar]) {
+          const actual = Number(vars[idxVar].stock || 0);
+          const nuevoStock = modo === 'descontar'
+            ? Math.max(0, actual - cantBase)
+            : actual + cantBase;
+          vars[idxVar] = { ...vars[idxVar], stock: nuevoStock };
+        }
+      });
+
+      if (!tocado) return prod;
+      const prodActualizado = { ...prod, variantes: vars };
+      productosAfectados.set(String(prod.id), prodActualizado);
+      return prodActualizado;
+    });
+
+    if (productosAfectados.size === 0) return;
+
+    setProductos(listaActualizada);
+    guardarEnLocalSeguro('ag47_inventario_admin', listaActualizada);
+
+    const payloads = Array.from(productosAfectados.values()).map((p: any) => ({
+      id: p.id,
+      sku: p.sku,
+      'código de barras': p.barcode || '',
+      nombre: p.nombre,
+      categoria: p.categoria,
+      color: p.color || '',
+      bano: p.bano || 'Sin baño',
+      precio_minorista: Number(p.precioMinorista || 0),
+      tipo_precio_mayorista: p.tipoPrecioMayorista || 'gramo',
+      precio_pieza_mayorista: Number(p.precioPiezaMayorista || 0),
+      fotos: p.fotos || [],
+      variantes: p.variantes || [],
+      liquidacion: p.liquidacion || null
+    }));
+
+    await enviarUpsertPorLotes('productos', payloads);
+  };
+
+  const aprobarPedidoYDarBajaInventario = async (pedidoId: any) => {
+    const objetivo = pedidos.find((p: any) => String(p.id) === String(pedidoId));
+    if (!objetivo) return;
+
+    if (objetivo.inventarioDescontado) {
+      await cambiarEstadoPedidoDirecto(pedidoId, 'Aprobado');
+      return;
+    }
+
+    await aplicarAjusteInventarioPorPedido(objetivo.items || [], 'descontar');
+
+    const actualizado = {
+      ...objetivo,
+      estado: 'Aprobado',
+      inventarioDescontado: true
+    };
+
+    const listaNueva = pedidos.map((p: any) => String(p.id) === String(pedidoId) ? actualizado : p);
+    setPedidos(listaNueva);
+    guardarEnLocalSeguro('ag47_pedidos_admin', listaNueva);
+
+    try {
+      await supabase
+        .from('pedidos')
+        .update({
+          estado: 'Aprobado',
+          inventarioDescontado: true
+        })
+        .eq('id', pedidoId);
+    } catch (_) {}
+
+    alert(`¡Pedido #${pedidoId} aprobado! Las piezas aprobadas se dieron de baja del inventario y ya puedes pasarlo a Empacando.`);
+  };
+
+  const cambiarEstadoPedidoDirecto = async (pedidoId: any, nuevoEstado: string) => {
+    const objetivo = pedidos.find((p: any) => String(p.id) === String(pedidoId));
+    if (!objetivo) return;
+
+    let inventarioDescontado = Boolean(objetivo.inventarioDescontado);
+
+    if (nuevoEstado === 'Aprobado' && !inventarioDescontado) {
+      await aplicarAjusteInventarioPorPedido(objetivo.items || [], 'descontar');
+      inventarioDescontado = true;
+    } else if (nuevoEstado === 'Cancelado' && inventarioDescontado) {
+      await aplicarAjusteInventarioPorPedido(objetivo.items || [], 'reintegrar');
+      inventarioDescontado = false;
+    }
+
+    const listaNueva = pedidos.map((p: any) =>
+      String(p.id) === String(pedidoId)
+        ? { ...p, estado: nuevoEstado, inventarioDescontado }
+        : p
+    );
+    setPedidos(listaNueva);
+    guardarEnLocalSeguro('ag47_pedidos_admin', listaNueva);
+
+    try {
+      await supabase
+        .from('pedidos')
+        .update({
+          estado: nuevoEstado,
+          inventarioDescontado
+        })
+        .eq('id', pedidoId);
+    } catch (_) {}
+  };
 
   const [pedidoDetalleModal, setPedidoDetalleModal] = useState<any>(null);
 
@@ -1320,6 +1556,81 @@ function AdminDashboard() {
       ...ped,
       items: itemsPreparados
     });
+  };
+
+  const guardarYEnviarConfirmacionPedido = async () => {
+    if (!pedidoDetalleModal) return;
+    const pedidoActualizado = {
+      ...pedidoDetalleModal,
+      estado: 'Por confirmar cambios'
+    };
+
+    const actualizados = pedidos.map((p: any) => String(p.id) === String(pedidoActualizado.id) ? pedidoActualizado : p);
+    setPedidos(actualizados);
+    guardarEnLocalSeguro('ag47_pedidos_admin', actualizados);
+
+    try {
+      await supabase
+        .from('pedidos')
+        .update({
+          estado: pedidoActualizado.estado,
+          items: pedidoActualizado.items
+        })
+        .eq('id', pedidoActualizado.id);
+    } catch (e) {}
+
+    const lineasItems = (pedidoActualizado.items || []).map((it: any) => {
+      const disp = it.cantidadDisponible !== undefined ? Number(it.cantidadDisponible) : Number(it.cantidadSolicitada || 0);
+      if (it.estado === 'Agotado' || disp <= 0) {
+        return `• ${it.nombre}: *AGOTADO* (solicitado: ${it.cantidadSolicitada})`;
+      }
+      return `• ${it.nombre}: *${disp} disponible(s)* de ${it.cantidadSolicitada} solicitado(s)`;
+    });
+
+    let mensaje = `Hola *${pedidoActualizado.cliente}*, revisamos tu pedido *#${pedidoActualizado.id}* en *AG47*:\n\n`;
+    mensaje += `${lineasItems.join('\n')}\n\n`;
+    mensaje += `¿Nos confirmas si procedemos así para preparar tu orden? ¡Gracias!`;
+
+    const clienteMatch = mayoristas.find(
+      (m: any) => m.nombre && pedidoActualizado.cliente && m.nombre.toLowerCase() === String(pedidoActualizado.cliente).toLowerCase()
+    );
+    const telRaw = pedidoActualizado.telefono || clienteMatch?.telefono || '';
+    const telLimpio = String(telRaw).replace(/[^0-9]/g, '');
+    const urlWa = telLimpio
+      ? `https://wa.me/${telLimpio}?text=${encodeURIComponent(mensaje)}`
+      : `https://wa.me/?text=${encodeURIComponent(mensaje)}`;
+
+    setPedidoDetalleModal(null);
+    window.open(urlWa, '_blank');
+  };
+
+  const pedidosFiltrados = filtroEstadoPedido === 'Todos'
+    ? pedidos
+    : pedidos.filter((p: any) => p.estado === filtroEstadoPedido);
+
+  const productoVerificadoActual = productos.find((p: any) => p.id === productoEscaneadoId) || null;
+  const variantesVerificacionActual = productoVerificadoActual
+    ? (Array.isArray(productoVerificadoActual.variantes) && productoVerificadoActual.variantes.length > 0
+      ? productoVerificadoActual.variantes
+      : [{ medida: 'Estándar', peso: 0, stock: 0, sku: '', barcode: '' }])
+    : [];
+  const varianteVerificacionActual = variantesVerificacionActual[varianteEscaneadaIdx] || variantesVerificacionActual[0] || null;
+  const stockVerificacionActual = productoVerificadoActual
+    ? obtenerStockPendienteActual(productoVerificadoActual.id, varianteEscaneadaIdx, productoVerificadoActual)
+    : 0;
+
+  const piezasEnLiquidacion = productos.filter((p: any) => {
+    const liq = p?.liquidacion;
+    if (!liq || !liq.activo) return false;
+    if (filtroCanalLiq === 'Mayoristas') return Boolean(liq.mayoristaActivo);
+    if (filtroCanalLiq === 'Público') return Boolean(liq.publicoActivo);
+    return Boolean(liq.mayoristaActivo || liq.publicoActivo);
+  });
+
+  const productoLiqActual = productos.find((p: any) => p.id === productoLiqSeleccionadoId) || piezasEnLiquidacion[0] || null;
+  const configLiqActual: ConfigLiquidacionProducto = {
+    ...liquidacionPorDefecto,
+    ...(productoLiqActual?.liquidacion || {})
   };
 
   const [cupones, setCupones] = useState([
@@ -1728,85 +2039,6 @@ function AdminDashboard() {
     return cumpleCat && cumpleStock && cumpleBusqueda;
   });
 
-  const cambiarEstadoPedidoDirecto = (pedidoId: number, nuevoEstado: string) => {
-    setPedidos(pedidos.map((p: any) => p.id === pedidoId ? { ...p, estado: nuevoEstado } : p));
-  };
-
-  const guardarYEnviarConfirmacionPedido = async () => {
-    if (!pedidoDetalleModal) return;
-    const pedidoActualizado = {
-      ...pedidoDetalleModal,
-      estado: 'Por confirmar cambios'
-    };
-
-    const actualizados = pedidos.map((p: any) => p.id === pedidoActualizado.id ? pedidoActualizado : p);
-    setPedidos(actualizados);
-    localStorage.setItem('ag47_pedidos_admin', JSON.stringify(actualizados));
-
-    try {
-      await supabase
-        .from('pedidos')
-        .update({
-          estado: pedidoActualizado.estado,
-          items: pedidoActualizado.items
-        })
-        .eq('id', pedidoActualizado.id);
-    } catch (e) {}
-
-    const lineasItems = (pedidoActualizado.items || []).map((it: any) => {
-      const disp = it.cantidadDisponible !== undefined ? Number(it.cantidadDisponible) : Number(it.cantidadSolicitada || 0);
-      if (it.estado === 'Agotado' || disp <= 0) {
-        return `• ${it.nombre}: *AGOTADO* (solicitado: ${it.cantidadSolicitada})`;
-      }
-      return `• ${it.nombre}: *${disp} disponible(s)* de ${it.cantidadSolicitada} solicitado(s)`;
-    });
-
-    let mensaje = `Hola *${pedidoActualizado.cliente}*, revisamos tu pedido *#${pedidoActualizado.id}* en *AG47*:\n\n`;
-    mensaje += `${lineasItems.join('\n')}\n\n`;
-    mensaje += `¿Nos confirmas si procedemos así para preparar tu orden? ¡Gracias!`;
-
-    const clienteMatch = mayoristas.find(
-      (m: any) => m.nombre && pedidoActualizado.cliente && m.nombre.toLowerCase() === String(pedidoActualizado.cliente).toLowerCase()
-    );
-    const telRaw = pedidoActualizado.telefono || clienteMatch?.telefono || '';
-    const telLimpio = String(telRaw).replace(/[^0-9]/g, '');
-    const urlWa = telLimpio
-      ? `https://wa.me/${telLimpio}?text=${encodeURIComponent(mensaje)}`
-      : `https://wa.me/?text=${encodeURIComponent(mensaje)}`;
-
-    setPedidoDetalleModal(null);
-    window.open(urlWa, '_blank');
-  };
-
-  const pedidosFiltrados = filtroEstadoPedido === 'Todos'
-    ? pedidos
-    : pedidos.filter((p: any) => p.estado === filtroEstadoPedido);
-
-  const productoVerificadoActual = productos.find((p: any) => p.id === productoEscaneadoId) || null;
-  const variantesVerificacionActual = productoVerificadoActual
-    ? (Array.isArray(productoVerificadoActual.variantes) && productoVerificadoActual.variantes.length > 0
-      ? productoVerificadoActual.variantes
-      : [{ medida: 'Estándar', peso: 0, stock: 0, sku: '', barcode: '' }])
-    : [];
-  const varianteVerificacionActual = variantesVerificacionActual[varianteEscaneadaIdx] || variantesVerificacionActual[0] || null;
-  const stockVerificacionActual = productoVerificadoActual
-    ? obtenerStockPendienteActual(productoVerificadoActual.id, varianteEscaneadaIdx, productoVerificadoActual)
-    : 0;
-
-  const piezasEnLiquidacion = productos.filter((p: any) => {
-    const liq = p?.liquidacion;
-    if (!liq || !liq.activo) return false;
-    if (filtroCanalLiq === 'Mayoristas') return Boolean(liq.mayoristaActivo);
-    if (filtroCanalLiq === 'Público') return Boolean(liq.publicoActivo);
-    return Boolean(liq.mayoristaActivo || liq.publicoActivo);
-  });
-
-  const productoLiqActual = productos.find((p: any) => p.id === productoLiqSeleccionadoId) || piezasEnLiquidacion[0] || null;
-  const configLiqActual: ConfigLiquidacionProducto = {
-    ...liquidacionPorDefecto,
-    ...(productoLiqActual?.liquidacion || {})
-  };
-
   return (
     <div className="flex h-screen bg-slate-950 text-slate-100 font-sans overflow-hidden">
       
@@ -1822,9 +2054,18 @@ function AdminDashboard() {
           </div>
 
           <nav className="space-y-1 text-xs font-semibold">
-            <button onClick={() => setSeccion('pedidos')} className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded transition ${seccion === 'pedidos' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-400 hover:bg-slate-800'}`}>
-              <span>📦</span>
-              <span>Pedidos En Revisión</span>
+            <button onClick={() => { setSeccion('pedidos'); setAlertaNuevoPedido(null); }} className={`w-full flex items-center justify-between px-3 py-2.5 rounded transition ${seccion === 'pedidos' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-400 hover:bg-slate-800'}`}>
+              <span className="flex items-center space-x-3">
+                <span>📦</span>
+                <span>Pedidos En Revisión</span>
+              </span>
+              {cantidadPedidosPorRevisar > 0 && (
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-black animate-pulse ${
+                  seccion === 'pedidos' ? 'bg-slate-950 text-amber-400' : 'bg-rose-600 text-white'
+                }`}>
+                  {cantidadPedidosPorRevisar}
+                </span>
+              )}
             </button>
 
             <button onClick={() => setSeccion('promociones')} className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded transition ${seccion === 'promociones' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-400 hover:bg-slate-800'}`}>
@@ -1881,6 +2122,30 @@ function AdminDashboard() {
 
       {/* ÁREA PRINCIPAL */}
       <main className="flex-1 overflow-y-auto p-8">
+
+        {/* BANNER GLOBAL DE NOTIFICACIÓN CUANDO HAY PEDIDOS POR REVISAR */}
+        {cantidadPedidosPorRevisar > 0 && seccion !== 'pedidos' && (
+          <div className="mb-6 bg-amber-500/15 border-2 border-amber-500 text-amber-200 p-4 rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs shadow-lg">
+            <div className="flex items-center space-x-3">
+              <span className="text-xl animate-bounce">🔔</span>
+              <div>
+                <p className="font-black uppercase text-amber-400">
+                  ¡Tienes {cantidadPedidosPorRevisar} pedido(s) por revisar!
+                </p>
+                <p className="text-slate-200">
+                  {alertaNuevoPedido || 'Entra al apartado de Pedidos para verificar disponibilidad y enviar a aprobación.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => { setSeccion('pedidos'); setAlertaNuevoPedido(null); }}
+              className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black px-4 py-2 rounded-lg uppercase tracking-wider shrink-0 transition"
+            >
+              Ir a Pedidos →
+            </button>
+          </div>
+        )}
         
         {/* PEDIDOS */}
         {seccion === 'pedidos' && (
@@ -1888,57 +2153,154 @@ function AdminDashboard() {
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
               <div>
                 <h2 className="text-xl font-bold font-serif text-amber-400">Gestión de Pedidos & Revisiones</h2>
-                <p className="text-xs text-slate-400">Clasifica el estado de solicitudes y coordina cambios.</p>
+                <p className="text-xs text-slate-400">Verifica disponibilidad → envía a aprobación del cliente → al aprobar se descuenta inventario → pasa a Empacando y Preparándose para enviar.</p>
               </div>
 
-              <div className="flex flex-wrap gap-1 bg-slate-900 p-1.5 rounded-lg border border-slate-800 text-[11px] font-bold">
-                {['Todos', 'Pendiente de revisar', 'Por confirmar cambios', 'Revisado', 'Cancelado'].map((est) => (
-                  <button
-                    key={est}
-                    onClick={() => setFiltroEstadoPedido(est)}
-                    className={`px-3 py-1.5 rounded transition ${
-                      filtroEstadoPedido === est ? 'bg-amber-500 text-slate-950 font-black' : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {est}
-                  </button>
-                ))}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSonidoAlertaActivo(!sonidoAlertaActivo)}
+                  className={`px-3 py-1.5 rounded-lg border text-[11px] font-bold transition ${
+                    sonidoAlertaActivo
+                      ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40'
+                      : 'bg-slate-900 text-slate-400 border-slate-800'
+                  }`}
+                >
+                  {sonidoAlertaActivo ? '🔔 Sonido ON' : '🔕 Sonido OFF'}
+                </button>
               </div>
             </div>
 
-            <div className="space-y-4">
-              {pedidosFiltrados.map((ped: any) => (
-                <div key={ped.id} className="bg-slate-900 border border-slate-800 p-5 rounded-xl space-y-4 text-xs">
-                  <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 border-b border-slate-800 pb-3">
-                    <div>
-                      <div className="flex items-center space-x-2">
-                        <span className="font-bold text-white text-sm">Pedido #{ped.id}</span>
-                        <span className="text-slate-500">•</span>
-                        <span className="text-amber-400 font-bold">{ped.cliente}</span>
-                      </div>
-                      <p className="text-slate-400 text-[11px]">Tarifa Aplicada: Q{ped.tarifaG}/g | Fecha: {ped.fecha}</p>
-                    </div>
-
-                    <div className="flex items-center space-x-3">
-                      <select 
-                        value={ped.estado} 
-                        onChange={(e) => cambiarEstadoPedidoDirecto(ped.id, e.target.value)}
-                        className="p-1.5 rounded font-bold text-xs bg-slate-950 border border-slate-700 text-amber-400"
-                      >
-                        <option value="Pendiente de revisar">🟡 Pendiente de revisar</option>
-                        <option value="Por confirmar cambios">🔵 Por confirmar cambios</option>
-                        <option value="Revisado">🟢 Revisado</option>
-                        <option value="Cancelado">🔴 Cancelado</option>
-                      </select>
-
-                      <button onClick={() => abrirModalRevisionPedido(ped)} className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-3 py-1.5 rounded text-xs">
-                        🔍 Revisar
-                      </button>
-                    </div>
+            {cantidadPedidosPorRevisar > 0 && (
+              <div className="bg-rose-600/15 border-2 border-rose-500/70 p-4 rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs">
+                <div className="flex items-center space-x-3">
+                  <span className="text-xl">🚨</span>
+                  <div>
+                    <p className="font-black uppercase text-rose-300">
+                      Notificación: {cantidadPedidosPorRevisar} pedido(s) esperando tu revisión
+                    </p>
+                    <p className="text-slate-300">
+                      {alertaNuevoPedido || 'Revisa los artículos disponibles y envíalos para confirmación del cliente.'}
+                    </p>
                   </div>
                 </div>
+                {alertaNuevoPedido && (
+                  <button
+                    type="button"
+                    onClick={() => setAlertaNuevoPedido(null)}
+                    className="bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg font-bold text-[11px]"
+                  >
+                    Entendido
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-1 bg-slate-900 p-1.5 rounded-lg border border-slate-800 text-[11px] font-bold">
+              {[
+                'Todos',
+                'Pendiente de revisar',
+                'Por confirmar cambios',
+                'Aprobado',
+                'Empacando',
+                'Preparándose para enviar',
+                'Enviado',
+                'Cancelado'
+              ].map((est) => (
+                <button
+                  key={est}
+                  onClick={() => setFiltroEstadoPedido(est)}
+                  className={`px-3 py-1.5 rounded transition ${
+                    filtroEstadoPedido === est ? 'bg-amber-500 text-slate-950 font-black' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {est}
+                  {est === 'Pendiente de revisar' && cantidadPedidosPorRevisar > 0 ? ` (${cantidadPedidosPorRevisar})` : ''}
+                  {est === 'Por confirmar cambios' && cantidadPorConfirmarCliente > 0 ? ` (${cantidadPorConfirmarCliente})` : ''}
+                </button>
               ))}
             </div>
+
+            {pedidosFiltrados.length === 0 ? (
+              <div className="bg-slate-900 border border-slate-800 p-10 rounded-xl text-center space-y-2 text-xs">
+                <p className="text-slate-300 font-bold text-sm">No hay pedidos en este filtro.</p>
+                <p className="text-slate-500">Cuando entre un pedido nuevo desde la tienda o portal, aparecerá aquí con notificación automática.</p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {pedidosFiltrados.map((ped: any) => (
+                  <div key={ped.id} className="bg-slate-900 border border-slate-800 p-5 rounded-xl space-y-4 text-xs">
+                    <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 border-b border-slate-800 pb-3">
+                      <div>
+                        <div className="flex items-center flex-wrap gap-2">
+                          <span className="font-bold text-white text-sm">Pedido #{ped.id}</span>
+                          <span className="text-slate-500">•</span>
+                          <span className="text-amber-400 font-bold">{ped.cliente}</span>
+                          {ped.inventarioDescontado && (
+                            <span className="bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded text-[10px] font-bold">
+                              ✓ Inventario descontado
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-slate-400 text-[11px]">
+                          Tarifa Aplicada: Q{ped.tarifaG ?? 0}/g | Fecha: {ped.fecha || 'Hoy'} | Artículos: {(ped.items || []).length}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select 
+                          value={ped.estado} 
+                          onChange={(e) => cambiarEstadoPedidoDirecto(ped.id, e.target.value)}
+                          className="p-1.5 rounded font-bold text-xs bg-slate-950 border border-slate-700 text-amber-400"
+                        >
+                          <option value="Pendiente de revisar">🟡 Pendiente de revisar</option>
+                          <option value="Por confirmar cambios">🔵 Por confirmar cambios (Pendiente aprobación)</option>
+                          <option value="Aprobado">🟢 Aprobado (Baja de inventario)</option>
+                          <option value="Empacando">📦 Empacando</option>
+                          <option value="Preparándose para enviar">🚚 Preparándose para enviar</option>
+                          <option value="Enviado">✅ Enviado</option>
+                          <option value="Cancelado">🔴 Cancelado</option>
+                        </select>
+
+                        <button onClick={() => abrirModalRevisionPedido(ped)} className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-3 py-1.5 rounded text-xs">
+                          🔍 Revisar
+                        </button>
+
+                        {ped.estado === 'Por confirmar cambios' && !ped.inventarioDescontado && (
+                          <button
+                            type="button"
+                            onClick={() => aprobarPedidoYDarBajaInventario(ped.id)}
+                            className="bg-emerald-600 hover:bg-emerald-500 text-white font-black px-3 py-1.5 rounded text-xs shadow transition"
+                          >
+                            ✅ Cliente aprobó → Dar baja y aprobar
+                          </button>
+                        )}
+
+                        {ped.estado === 'Aprobado' && (
+                          <button
+                            type="button"
+                            onClick={() => cambiarEstadoPedidoDirecto(ped.id, 'Empacando')}
+                            className="bg-blue-600 hover:bg-blue-500 text-white font-bold px-3 py-1.5 rounded text-xs transition"
+                          >
+                            📦 Pasar a Empacando
+                          </button>
+                        )}
+
+                        {ped.estado === 'Empacando' && (
+                          <button
+                            type="button"
+                            onClick={() => cambiarEstadoPedidoDirecto(ped.id, 'Preparándose para enviar')}
+                            className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-3 py-1.5 rounded text-xs transition"
+                          >
+                            🚚 Preparándose para enviar
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {pedidoDetalleModal && (
               <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50">
@@ -1946,7 +2308,7 @@ function AdminDashboard() {
                   <div className="flex justify-between items-center border-b border-slate-800 pb-3">
                     <div>
                       <h3 className="font-bold text-amber-400 text-sm">Revisión Pedido #{pedidoDetalleModal.id}</h3>
-                      <p className="text-slate-400 text-[11px]">Cliente: {pedidoDetalleModal.cliente} | Fecha: {pedidoDetalleModal.fecha}</p>
+                      <p className="text-slate-400 text-[11px]">Cliente: {pedidoDetalleModal.cliente} | Fecha: {pedidoDetalleModal.fecha || 'Hoy'}</p>
                     </div>
                     <button onClick={() => setPedidoDetalleModal(null)} className="text-slate-400 hover:text-white font-bold">✕</button>
                   </div>
@@ -1954,7 +2316,7 @@ function AdminDashboard() {
                   <div className="space-y-3">
                     <p className="font-bold uppercase text-amber-400">Artículos Solicitados y Disponibilidad:</p>
                     
-                    {pedidoDetalleModal.items.map((item: any) => {
+                    {(pedidoDetalleModal.items || []).map((item: any) => {
                       const { foto, variante } = obtenerFotoYVarianteItemPedido(item);
                       const dispActual = item.cantidadDisponible !== undefined ? Number(item.cantidadDisponible) : Number(item.cantidadSolicitada || 0);
                       return (
@@ -2059,7 +2421,7 @@ function AdminDashboard() {
                     })}
                   </div>
 
-                  <div className="flex justify-end space-x-2 border-t border-slate-800 pt-3">
+                  <div className="flex flex-wrap justify-end gap-2 border-t border-slate-800 pt-3">
                     <button onClick={() => setPedidoDetalleModal(null)} className="bg-slate-800 text-slate-300 font-bold px-4 py-2 rounded">Cancelar</button>
                     <button onClick={guardarYEnviarConfirmacionPedido} className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-4 py-2 rounded uppercase">Guardar y enviar para confirmar</button>
                   </div>

@@ -2,6 +2,28 @@
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
 
+const guardarEnLocalSeguro = (clave: string, valor: any) => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(clave, JSON.stringify(valor));
+  } catch (e) {
+    try {
+      localStorage.removeItem(clave);
+    } catch (_) {}
+  }
+};
+
+const enviarUpsertPorLotes = async (tabla: string, filas: any[], tamanoLote = 100) => {
+  for (let i = 0; i < filas.length; i += tamanoLote) {
+    const lote = filas.slice(i, i + tamanoLote);
+    const { error } = await supabase.from(tabla).upsert(lote);
+    if (error) {
+      return error;
+    }
+  }
+  return null;
+};
+
 export default function AdminPage() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [password, setPassword] = useState('');
@@ -155,26 +177,28 @@ function AdminDashboard() {
 
     const productosActualizados = productos.map((p: any) => p.categoria === catAntigua ? { ...p, categoria: nombreNuevo } : p);
     setProductos(productosActualizados);
-    localStorage.setItem('ag47_inventario_admin', JSON.stringify(productosActualizados));
+    guardarEnLocalSeguro('ag47_inventario_admin', productosActualizados);
 
-    for (const p of productosActualizados) {
-      if (p.categoria === nombreNuevo) {
-        await supabase.from('productos').upsert([{
-          id: p.id,
-          sku: p.sku,
-          barcode: p.barcode,
-          nombre: p.nombre,
-          categoria: p.categoria,
-          color: p.color || '',
-          bano: p.bano || 'Sin baño',
-          precio_minorista: p.precioMinorista,
-          tipo_precio_mayorista: p.tipoPrecioMayorista,
-          precio_pieza_mayorista: p.precioPiezaMayorista,
-          fotos: p.fotos,
-          variantes: p.variantes,
-          liquidacion: p.liquidacion || null
-        }]);
-      }
+    const filasActualizadas = productosActualizados
+      .filter((p: any) => p.categoria === nombreNuevo)
+      .map((p: any) => ({
+        id: p.id,
+        sku: p.sku,
+        'código de barras': p.barcode || '',
+        nombre: p.nombre,
+        categoria: p.categoria,
+        color: p.color || '',
+        bano: p.bano || 'Sin baño',
+        precio_minorista: p.precioMinorista,
+        tipo_precio_mayorista: p.tipoPrecioMayorista,
+        precio_pieza_mayorista: p.precioPiezaMayorista,
+        fotos: p.fotos,
+        variantes: p.variantes,
+        liquidacion: p.liquidacion || null
+      }));
+
+    if (filasActualizadas.length > 0) {
+      await enviarUpsertPorLotes('productos', filasActualizadas);
     }
 
     setEditandoCategoriaIndex(null);
@@ -211,7 +235,7 @@ function AdminDashboard() {
         console.error('Error al listar Supabase Storage:', err);
       }
 
-      const { data: productosData } = await supabase.from('productos').select('fotos, nombre');
+      const { data: productosData } = await supabase.from('productos').select('fotos, nombre').limit(100);
       if (productosData && productosData.length > 0) {
         const fotosExtraidas: any[] = [];
         productosData.forEach((p: any) => {
@@ -248,7 +272,6 @@ function AdminDashboard() {
   const [filtroGaleriaDrive, setFiltroGaleriaDrive] = useState('');
   const [tipoSeleccionPortada, setTipoSeleccionPortada] = useState<'logo' | 'banner' | null>(null);
 
-  // VENDEDORES SINCRONIZADOS CON SUPABASE
   const [vendedores, setVendedores] = useState<any[]>([
     { id: 1, nombre: 'Marta Gómez', telefono: '4444-0101', usuario: 'marta', password: 'marta2026', ventasRealizadas: 14, totalVendido: 12450, totalGramos: 342.5, totalPiezas: 42, clientesAtendidos: 18, clientesNuevos: 5 },
     { id: 2, nombre: 'Juan Pérez', telefono: '4444-0202', usuario: 'juan', password: 'juan2026', ventasRealizadas: 8, totalVendido: 7800, totalGramos: 210.0, totalPiezas: 24, clientesAtendidos: 11, clientesNuevos: 3 },
@@ -482,7 +505,6 @@ function AdminDashboard() {
     return [];
   });
 
-  // ESTADOS PARA VERIFICACIÓN DE INVENTARIO:
   type RegistroVerificacion = {
     productoId: number;
     varianteIdx: number;
@@ -515,7 +537,6 @@ function AdminDashboard() {
   const [categoriaSinEscanear, setCategoriaSinEscanear] = useState('Todas');
   const inputEscaneoRef = useRef<HTMLInputElement | null>(null);
 
-  // ESTADOS PARA LIQUIDACIÓN & OFERTAS
   type ConfigLiquidacionProducto = {
     activo: boolean;
     bannerTexto: string;
@@ -570,6 +591,7 @@ function AdminDashboard() {
     }
   }, [loteLiquidacionIds]);
 
+  // CARGA PAGINADA POR BLOQUES DE 1,000 FILAS PARA SOPORTAR +5,000 DISEÑOS Y +10,000 UNIDADES
   useEffect(() => {
     const cargarProductosSupabase = async () => {
       let localesPrevios: any[] = [];
@@ -583,12 +605,36 @@ function AdminDashboard() {
         }
       }
 
-      const { data, error } = await supabase.from('productos').select('*');
-      if (!error && data && data.length > 0) {
-        const mapeados = data.map((p: any) => ({
+      const tamanoLote = 1000;
+      let desde = 0;
+      let todosData: any[] = [];
+      let huboError = false;
+
+      while (true) {
+        const { data, error } = await supabase
+          .from('productos')
+          .select('*')
+          .order('id', { ascending: false })
+          .range(desde, desde + tamanoLote - 1);
+
+        if (error) {
+          console.error('Error al cargar lote de productos:', error.message);
+          huboError = true;
+          break;
+        }
+
+        if (!data || data.length === 0) break;
+
+        todosData = [...todosData, ...data];
+        if (data.length < tamanoLote) break;
+        desde += tamanoLote;
+      }
+
+      if (!huboError && todosData.length > 0) {
+        const mapeados = todosData.map((p: any) => ({
           id: p.id,
           sku: p.sku,
-          barcode: p.barcode,
+          barcode: p['código de barras'] || p.barcode || '',
           nombre: p.nombre,
           categoria: p.categoria,
           color: p.color || '',
@@ -606,7 +652,7 @@ function AdminDashboard() {
         const combinados = [...soloLocalesNoSubidos, ...mapeados];
 
         setProductos(combinados);
-        localStorage.setItem('ag47_inventario_admin', JSON.stringify(combinados));
+        guardarEnLocalSeguro('ag47_inventario_admin', combinados);
       } else if (localesPrevios.length > 0) {
         setProductos(localesPrevios);
       }
@@ -691,7 +737,7 @@ function AdminDashboard() {
       item.id === prod.id ? { ...item, liquidacion: liqActual } : item
     );
     setProductos(listaActualizada);
-    localStorage.setItem('ag47_inventario_admin', JSON.stringify(listaActualizada));
+    guardarEnLocalSeguro('ag47_inventario_admin', listaActualizada);
 
     setLoteLiquidacionIds((prev) => (prev.includes(prod.id) ? prev : [prod.id, ...prev]));
     setProductoLiqSeleccionadoId(prod.id);
@@ -716,7 +762,7 @@ function AdminDashboard() {
     });
 
     setProductos(listaActualizada);
-    localStorage.setItem('ag47_inventario_admin', JSON.stringify(listaActualizada));
+    guardarEnLocalSeguro('ag47_inventario_admin', listaActualizada);
   };
 
   const quitarDeLiquidacion = (prodId: number) => {
@@ -735,7 +781,7 @@ function AdminDashboard() {
     });
 
     setProductos(listaActualizada);
-    localStorage.setItem('ag47_inventario_admin', JSON.stringify(listaActualizada));
+    guardarEnLocalSeguro('ag47_inventario_admin', listaActualizada);
     setLoteLiquidacionIds((prev) => prev.filter((id) => id !== prodId));
     if (productoLiqSeleccionadoId === prodId) {
       setProductoLiqSeleccionadoId(null);
@@ -756,7 +802,7 @@ function AdminDashboard() {
       const payloads = objetivos.map((p: any) => ({
         id: p.id,
         sku: p.sku,
-        barcode: p.barcode || '',
+        'código de barras': p.barcode || '',
         nombre: p.nombre,
         categoria: p.categoria,
         color: p.color || '',
@@ -769,7 +815,7 @@ function AdminDashboard() {
         liquidacion: p.liquidacion || null
       }));
 
-      const { error } = await supabase.from('productos').upsert(payloads);
+      const error = await enviarUpsertPorLotes('productos', payloads);
       setGuardandoLiquidacion(false);
 
       if (error) {
@@ -811,7 +857,7 @@ function AdminDashboard() {
     setPendienteGuardar(prev => {
       const sinDuplicado = prev.filter(r => !(r.productoId === prodId && r.varianteIdx === varIdx));
       const actualizado = [nuevoRegistro, ...sinDuplicado];
-      localStorage.setItem('ag47_verificacion_pendiente_guardar', JSON.stringify(actualizado));
+      guardarEnLocalSeguro('ag47_verificacion_pendiente_guardar', actualizado);
       return actualizado;
     });
 
@@ -824,7 +870,7 @@ function AdminDashboard() {
   const quitarDePendienteGuardar = (prodId: number, varIdx: number) => {
     setPendienteGuardar(prev => {
       const actualizado = prev.filter(r => !(r.productoId === prodId && r.varianteIdx === varIdx));
-      localStorage.setItem('ag47_verificacion_pendiente_guardar', JSON.stringify(actualizado));
+      guardarEnLocalSeguro('ag47_verificacion_pendiente_guardar', actualizado);
       return actualizado;
     });
   };
@@ -862,12 +908,12 @@ function AdminDashboard() {
       });
 
       setProductos(listaActualizada);
-      localStorage.setItem('ag47_inventario_admin', JSON.stringify(listaActualizada));
+      guardarEnLocalSeguro('ag47_inventario_admin', listaActualizada);
 
       const payloads = productosAfectados.map((prodActualizado: any) => ({
         id: prodActualizado.id,
         sku: prodActualizado.sku,
-        barcode: prodActualizado.barcode || '',
+        'código de barras': prodActualizado.barcode || '',
         nombre: prodActualizado.nombre,
         categoria: prodActualizado.categoria,
         color: prodActualizado.color || '',
@@ -880,7 +926,7 @@ function AdminDashboard() {
         liquidacion: prodActualizado.liquidacion || null
       }));
 
-      const { error } = await supabase.from('productos').upsert(payloads);
+      const error = await enviarUpsertPorLotes('productos', payloads);
       setGuardandoVerificacion(false);
 
       if (error) {
@@ -1235,7 +1281,7 @@ function AdminDashboard() {
     const prodMatch = productos.find((p: any) =>
       (item?.productoId && p.id === item.productoId) ||
       (item?.sku && p.sku && String(p.sku).toLowerCase() === String(item.sku).toLowerCase()) ||
-      (item?.nombre && p.nombre && String(item.nombre).toLowerCase().startsWith(String(p.nombre).toLowerCase()))
+      (item?.nombre && p.nombre && String(p.nombre).toLowerCase().startsWith(String(p.nombre).toLowerCase()))
     );
 
     const foto =
@@ -1569,12 +1615,12 @@ function AdminDashboard() {
       : [productoLocalMapeado, ...productos];
 
     setProductos(listaActualizadaLocal);
-    localStorage.setItem('ag47_inventario_admin', JSON.stringify(listaActualizadaLocal));
+    guardarEnLocalSeguro('ag47_inventario_admin', listaActualizadaLocal);
 
     const productoObj = {
       id: productoIdFinal,
       sku: productoLocalMapeado.sku,
-      barcode: productoLocalMapeado.barcode,
+      'código de barras': productoLocalMapeado.barcode,
       nombre: productoLocalMapeado.nombre,
       categoria: productoLocalMapeado.categoria,
       color: productoLocalMapeado.color,
@@ -1627,7 +1673,7 @@ function AdminDashboard() {
 
       const filtrados = productos.filter((p: any) => p.id !== id);
       setProductos(filtrados);
-      localStorage.setItem('ag47_inventario_admin', JSON.stringify(filtrados));
+      guardarEnLocalSeguro('ag47_inventario_admin', filtrados);
       alert('Producto eliminado correctamente.');
     }
   };
@@ -1672,8 +1718,8 @@ function AdminDashboard() {
     
     const textoBusqueda = busquedaProducto.toLowerCase().trim();
     const cumpleBusqueda = !textoBusqueda || 
-      p.nombre.toLowerCase().includes(textoBusqueda) || 
-      p.sku.toLowerCase().includes(textoBusqueda) || 
+      (p.nombre && p.nombre.toLowerCase().includes(textoBusqueda)) || 
+      (p.sku && p.sku.toLowerCase().includes(textoBusqueda)) || 
       (p.barcode && p.barcode.toLowerCase().includes(textoBusqueda)) ||
       (p.color && p.color.toLowerCase().includes(textoBusqueda)) ||
       (p.bano && p.bano.toLowerCase().includes(textoBusqueda)) ||
@@ -2072,7 +2118,7 @@ function AdminDashboard() {
           </div>
         )}
 
-        {/* LIQUIDACIÓN & OFERTAS (SEPARADO MAYORISTAS Y PÚBLICO) */}
+        {/* LIQUIDACIÓN & OFERTAS */}
         {seccion === 'liquidacion' && (
           <div className="space-y-6 max-w-5xl text-xs">
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
@@ -2093,7 +2139,6 @@ function AdminDashboard() {
               </div>
             </div>
 
-            {/* SELECTOR DE CANAL ACTIVO AL ESCANEAR */}
             <div className="bg-slate-900 border border-slate-800 p-5 rounded-xl space-y-4">
               <div className="flex flex-wrap justify-between items-center gap-2 border-b border-slate-800 pb-3">
                 <span className="font-bold uppercase text-amber-400 text-[11px]">1. Canal al Escanear</span>
@@ -2161,7 +2206,6 @@ function AdminDashboard() {
               )}
             </div>
 
-            {/* CONFIGURACIÓN DE PRECIO ESPECIAL Y BANNER POR PIEZA */}
             {productoLiqActual && (
               <div className="bg-slate-900 border border-amber-500/40 p-6 rounded-xl space-y-5">
                 <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-slate-800 pb-4">
@@ -2196,7 +2240,6 @@ function AdminDashboard() {
                   </div>
                 </div>
 
-                {/* TEXTO DEL BANNER / ETIQUETA */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-950 p-4 rounded-xl border border-slate-800">
                   <div>
                     <label className="block font-bold text-amber-400 uppercase text-[10px] mb-1">
@@ -2217,9 +2260,7 @@ function AdminDashboard() {
                   </div>
                 </div>
 
-                {/* BLOQUES SEPARADOS: MAYORISTAS VS PÚBLICO */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* MAYORISTAS */}
                   <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-3">
                     <div className="flex justify-between items-center border-b border-slate-800 pb-2">
                       <span className="font-bold uppercase text-amber-400 text-[11px]">💼 Liquidación Mayoristas</span>
@@ -2266,7 +2307,6 @@ function AdminDashboard() {
                     </div>
                   </div>
 
-                  {/* PÚBLICO */}
                   <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-3">
                     <div className="flex justify-between items-center border-b border-slate-800 pb-2">
                       <span className="font-bold uppercase text-amber-400 text-[11px]">🛍️ Oferta / Liquidación Público</span>
@@ -2311,7 +2351,6 @@ function AdminDashboard() {
               </div>
             )}
 
-            {/* LISTADO DE PIEZAS EN LIQUIDACIÓN FILTRADO POR CANAL */}
             <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
               <div className="p-4 border-b border-slate-800 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                 <div>
@@ -2780,7 +2819,6 @@ function AdminDashboard() {
               </div>
             </div>
 
-            {/* BARRA DE BÚSQUEDA DE PRODUCTOS */}
             <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex items-center space-x-3">
               <span className="text-amber-400 text-sm font-bold">🔍</span>
               <input 
@@ -2800,7 +2838,6 @@ function AdminDashboard() {
               )}
             </div>
 
-            {/* GESTIÓN DE CATEGORÍAS */}
             <div className="bg-slate-900 border border-slate-800 p-5 rounded-xl space-y-4 text-xs">
               <h3 className="font-bold uppercase text-amber-400 border-b border-slate-800 pb-2">📂 Administración de Categorías del Catálogo (Sincronizado Supabase)</h3>
               
@@ -2881,7 +2918,6 @@ function AdminDashboard() {
                 <input type="number" placeholder="Precio Público (Q)" value={nuevoProd.precioMinorista || ''} onChange={(e) => setNuevoProd({ ...nuevoProd, precioMinorista: Number(e.target.value) })} className="p-2 bg-slate-950 border border-slate-800 rounded text-white" required />
               </div>
 
-              {/* TIPO DE PRECIO MAYORISTA */}
               <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-3">
                 <label className="block font-bold text-amber-400 uppercase text-[11px]">Modalidad de Precio Mayorista *</label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -3035,7 +3071,7 @@ function AdminDashboard() {
                 return (
                   <div key={p.id} className="bg-slate-900 p-4 rounded-xl border border-slate-800 space-y-3 text-xs flex flex-col justify-between">
                     <div className="flex space-x-3 items-center">
-                      <img src={p.fotos[0]} alt={p.nombre} className="w-16 h-16 object-cover rounded bg-slate-800 shrink-0 border border-slate-700" />
+                      <img src={p.fotos?.[0]} alt={p.nombre} className="w-16 h-16 object-cover rounded bg-slate-800 shrink-0 border border-slate-700" />
                       <div className="flex-1 space-y-1">
                         <div className="flex justify-between items-start">
                           <p className="font-bold text-white text-sm">{p.nombre}</p>
@@ -3111,7 +3147,6 @@ function AdminDashboard() {
               </div>
             </div>
 
-            {/* CAJA DE ESCANEO */}
             <div className="bg-slate-900 border border-slate-800 p-5 rounded-xl space-y-3">
               <label className="block font-bold uppercase text-amber-400 text-[11px]">
                 📷 Escanear Código de Barras o SKU (Presiona Enter o Buscar)
@@ -3151,7 +3186,6 @@ function AdminDashboard() {
               )}
             </div>
 
-            {/* FICHA DEL PRODUCTO ESCANEADO */}
             {productoVerificadoActual && (
               <div className="bg-slate-900 border border-amber-500/40 p-6 rounded-xl grid grid-cols-1 md:grid-cols-3 gap-6 items-start">
                 <div className="space-y-2">
@@ -3187,7 +3221,6 @@ function AdminDashboard() {
                     </span>
                   </div>
 
-                  {/* SELECTOR DE VARIANTE / TALLA */}
                   {variantesVerificacionActual.length > 0 && (
                     <div className="space-y-1.5">
                       <span className="block text-[10px] uppercase font-bold text-slate-400">Variante / Talla:</span>
@@ -3210,7 +3243,6 @@ function AdminDashboard() {
                     </div>
                   )}
 
-                  {/* BOTONES DISPONIBLE / SIN INVENTARIO */}
                   <div className="space-y-1.5 pt-1">
                     <span className="block text-[10px] uppercase font-bold text-slate-400">Estado Rápido (Pendiente de Guardar):</span>
                     <div className="grid grid-cols-2 gap-3">
@@ -3239,7 +3271,6 @@ function AdminDashboard() {
                     </div>
                   </div>
 
-                  {/* CONTROLES DE CANTIDAD (- / + / DIRECTO) */}
                   <div className="space-y-1.5 pt-2 border-t border-slate-800">
                     <span className="block text-[10px] uppercase font-bold text-slate-400">Ajustar Cantidad Pendiente:</span>
                     <div className="flex items-center gap-3">
@@ -3270,7 +3301,6 @@ function AdminDashboard() {
               </div>
             )}
 
-            {/* 1. ESCANEADO PENDIENTE DE GUARDAR (RESPALDADO EN LOCALSTORAGE) */}
             <div className="bg-slate-900 border-2 border-amber-500/60 rounded-xl overflow-hidden shadow-lg">
               <div className="p-4 border-b border-slate-800 bg-amber-500/10 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                 <div>
@@ -3354,7 +3384,6 @@ function AdminDashboard() {
               )}
             </div>
 
-            {/* 2. PIEZAS SIN ESCANEAR */}
             <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
               <div className="p-4 border-b border-slate-800 flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
                 <div>
@@ -3443,7 +3472,6 @@ function AdminDashboard() {
               )}
             </div>
 
-            {/* 3. ESCANEADO EN ESTA SESIÓN */}
             <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
               <div className="p-4 border-b border-slate-800 flex justify-between items-center">
                 <div>

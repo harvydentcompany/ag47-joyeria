@@ -505,7 +505,6 @@ function AdminDashboard() {
     return [];
   });
 
-  // Ref para que la suscripción realtime de pedidos lea siempre el inventario y pedidos más recientes
   const productosRef = useRef<any[]>(productos);
   useEffect(() => {
     productosRef.current = productos;
@@ -1244,7 +1243,7 @@ function AdminDashboard() {
   };
 
   // =========================================================================
-  // PEDIDOS: SIN DATOS QUEMADOS, NOTIFICACIÓN EN TIEMPO REAL, APROBACIÓN DEL CLIENTE Y BAJA DE STOCK
+  // PEDIDOS: MAPEADO EXACTO A TU TABLA SUPABASE (id, cliente, teléfono, tarifa_g, estado, fecha, elementos, creado_en)
   // =========================================================================
   const [filtroEstadoPedido, setFiltroEstadoPedido] = useState('Todos');
   const [alertaNuevoPedido, setAlertaNuevoPedido] = useState<string | null>(null);
@@ -1254,6 +1253,7 @@ function AdminDashboard() {
   const cargaInicialPedidosRef = useRef<boolean>(true);
   const pedidosRef = useRef<any[]>([]);
   const procesandoAprobacionIdsRef = useRef<Set<string>>(new Set());
+  const actualizacionLocalRecienteRef = useRef>(new Map());
 
   const [pedidos, setPedidos] = useState<any[]>(() => {
     if (typeof window !== 'undefined') {
@@ -1307,14 +1307,59 @@ function AdminDashboard() {
     } catch (_) {}
   };
 
+  // Mapea una fila de Supabase (elementos, teléfono, tarifa_g) al formato interno del Admin
   const normalizarPedido = (p: any) => {
     const aprobadoCliente = esEstadoAprobadoPorCliente(p?.estado);
+    const rawItems = Array.isArray(p?.elementos)
+      ? p.elementos
+      : Array.isArray(p?.items)
+        ? p.items
+        : [];
     return {
       ...p,
+      telefono: p?.['teléfono'] ?? p?.telefono ?? '',
+      tarifaG: Number(p?.tarifa_g ?? p?.tarifaG ?? 36),
       estado: aprobadoCliente ? 'Aprobado' : (p?.estado || 'Pendiente de revisar'),
-      items: Array.isArray(p?.items) ? p.items : [],
+      items: rawItems,
       inventarioDescontado: Boolean(p?.inventarioDescontado ?? p?.inventario_descontado ?? false)
     };
+  };
+
+  // Guarda usando los nombres exactos de columnas en Supabase: estado y elementos
+  const persistirPedidoEnSupabase = async (pedidoObj: any, incluirElementos = false) => {
+    const idNumerico = Number(pedidoObj.id);
+    const idFiltro = Number.isNaN(idNumerico) ? pedidoObj.id : idNumerico;
+
+    const payloadCompleto: Record<string, any> = {
+      estado: pedidoObj.estado,
+      inventario_descontado: Boolean(pedidoObj.inventarioDescontado)
+    };
+    if (incluirElementos) {
+      payloadCompleto.elementos = pedidoObj.items || [];
+    }
+
+    const { error } = await supabase
+      .from('pedidos')
+      .update(payloadCompleto)
+      .eq('id', idFiltro);
+
+    if (!error) return { ok: true, error: null };
+
+    // Fallback seguro sin inventario_descontado (usa exactamente las columnas de tu captura: estado y elementos)
+    const payloadExactoTabla: Record<string, any> = {
+      estado: pedidoObj.estado
+    };
+    if (incluirElementos) {
+      payloadExactoTabla.elementos = pedidoObj.items || [];
+    }
+
+    const { error: errorExacto } = await supabase
+      .from('pedidos')
+      .update(payloadExactoTabla)
+      .eq('id', idFiltro);
+
+    if (!errorExacto) return { ok: true, error: null };
+    return { ok: false, error: errorExacto };
   };
 
   const aplicarAjusteInventarioPorPedido = async (itemsPedido: any[], modo: 'descontar' | 'reintegrar') => {
@@ -1388,11 +1433,13 @@ function AdminDashboard() {
       liquidacion: p.liquidacion || null
     }));
 
-    await enviarUpsertPorLotes('productos', payloads);
+    const errProd = await enviarUpsertPorLotes('productos', payloads);
+    if (errProd) {
+      alert('Aviso al descontar inventario en Supabase (actualizado en local): ' + errProd.message);
+    }
     return true;
   };
 
-  // Procesa automáticamente cuando el cliente aprueba el pedido desde su usuario en Supabase
   const sincronizarAprobacionClienteAutomatica = async (pedidoEntrante: any, esCargaInicial = false) => {
     const idStr = String(pedidoEntrante.id);
     const yaDescontado = Boolean(pedidoEntrante.inventarioDescontado);
@@ -1413,16 +1460,7 @@ function AdminDashboard() {
           inventarioDescontado: true
         };
 
-        try {
-          await supabase
-            .from('pedidos')
-            .update({
-              estado: 'Aprobado',
-              inventarioDescontado: true,
-              inventario_descontado: true
-            })
-            .eq('id', pedidoEntrante.id);
-        } catch (_) {}
+        await persistirPedidoEnSupabase(pedidoMarcado, false);
 
         setAlertaNuevoPedido(
           `¡El cliente ${pedidoMarcado.cliente || ''} aprobó el pedido #${pedidoMarcado.id}! Se dio de baja el inventario automáticamente y ya puedes pasarlo a Empacando.`
@@ -1458,14 +1496,21 @@ function AdminDashboard() {
         const mapeados: any[] = [];
         for (const raw of data) {
           const norm = normalizarPedido(raw);
-          if (esEstadoAprobadoPorCliente(raw?.estado) && !norm.inventarioDescontado) {
-            const procesado = await sincronizarAprobacionClienteAutomatica(norm, true);
+          const localPrevio = pedidosRef.current.find((item: any) => String(item.id) === String(norm.id));
+
+          const baseConFusion = {
+            ...norm,
+            inventarioDescontado: Boolean(norm.inventarioDescontado || localPrevio?.inventarioDescontado)
+          };
+
+          if (esEstadoAprobadoPorCliente(raw?.estado) && !baseConFusion.inventarioDescontado) {
+            const procesado = await sincronizarAprobacionClienteAutomatica(baseConFusion, true);
             mapeados.push(procesado);
           } else {
-            if (norm.estado === 'Aprobado') {
-              idsAprobadosClienteVistosRef.current.add(String(norm.id));
+            if (baseConFusion.estado === 'Aprobado') {
+              idsAprobadosClienteVistosRef.current.add(String(baseConFusion.id));
             }
-            mapeados.push(norm);
+            mapeados.push(baseConFusion);
           }
         }
 
@@ -1517,6 +1562,10 @@ function AdminDashboard() {
             if (previo?.inventarioDescontado && !editado.inventarioDescontado) {
               editado = { ...editado, inventarioDescontado: true };
             }
+            const marcaLocal = actualizacionLocalRecienteRef.current.get(String(editado.id));
+            if (marcaLocal && Date.now() - marcaLocal.ts < 5000 && editado.estado !== marcaLocal.estado) {
+              editado = { ...editado, estado: marcaLocal.estado };
+            }
             if (esEstadoAprobadoPorCliente(payload.new?.estado)) {
               editado = await sincronizarAprobacionClienteAutomatica(editado, false);
             }
@@ -1562,46 +1611,9 @@ function AdminDashboard() {
   const cantidadPorConfirmarCliente = pedidos.filter((p: any) => p.estado === 'Por confirmar cambios').length;
   const cantidadAprobadosListosEmpacar = pedidos.filter((p: any) => p.estado === 'Aprobado').length;
 
-  const aprobarPedidoYDarBajaInventario = async (pedidoId: any) => {
-    const objetivo = pedidos.find((p: any) => String(p.id) === String(pedidoId));
-    if (!objetivo) return;
-
-    idsAprobadosClienteVistosRef.current.add(String(pedidoId));
-
-    if (objetivo.inventarioDescontado) {
-      await cambiarEstadoPedidoDirecto(pedidoId, 'Aprobado');
-      return;
-    }
-
-    await aplicarAjusteInventarioPorPedido(objetivo.items || [], 'descontar');
-
-    const actualizado = {
-      ...objetivo,
-      estado: 'Aprobado',
-      inventarioDescontado: true
-    };
-
-    const listaNueva = pedidos.map((p: any) => String(p.id) === String(pedidoId) ? actualizado : p);
-    setPedidos(listaNueva);
-    pedidosRef.current = listaNueva;
-    guardarEnLocalSeguro('ag47_pedidos_admin', listaNueva);
-
-    try {
-      await supabase
-        .from('pedidos')
-        .update({
-          estado: 'Aprobado',
-          inventarioDescontado: true,
-          inventario_descontado: true
-        })
-        .eq('id', pedidoId);
-    } catch (_) {}
-
-    alert(`¡Pedido #${pedidoId} aprobado! Las piezas aprobadas se dieron de baja del inventario y ya puedes pasarlo a Empacando.`);
-  };
-
   const cambiarEstadoPedidoDirecto = async (pedidoId: any, nuevoEstado: string) => {
-    const objetivo = pedidos.find((p: any) => String(p.id) === String(pedidoId));
+    const objetivo = pedidosRef.current.find((p: any) => String(p.id) === String(pedidoId))
+      || pedidos.find((p: any) => String(p.id) === String(pedidoId));
     if (!objetivo) return;
 
     let inventarioDescontado = Boolean(objetivo.inventarioDescontado);
@@ -1617,25 +1629,27 @@ function AdminDashboard() {
       inventarioDescontado = false;
     }
 
-    const listaNueva = pedidos.map((p: any) =>
-      String(p.id) === String(pedidoId)
-        ? { ...p, estado: nuevoEstado, inventarioDescontado }
-        : p
+    const pedidoActualizado = {
+      ...objetivo,
+      estado: nuevoEstado,
+      inventarioDescontado
+    };
+
+    actualizacionLocalRecienteRef.current.set(String(pedidoId), { estado: nuevoEstado, ts: Date.now() });
+
+    const listaNueva = pedidosRef.current.map((p: any) =>
+      String(p.id) === String(pedidoId) ? pedidoActualizado : p
     );
     setPedidos(listaNueva);
     pedidosRef.current = listaNueva;
     guardarEnLocalSeguro('ag47_pedidos_admin', listaNueva);
 
-    try {
-      await supabase
-        .from('pedidos')
-        .update({
-          estado: nuevoEstado,
-          inventarioDescontado,
-          inventario_descontado: inventarioDescontado
-        })
-        .eq('id', pedidoId);
-    } catch (_) {}
+    const res = await persistirPedidoEnSupabase(pedidoActualizado, false);
+    if (!res.ok) {
+      alert(
+        `No se pudo actualizar el pedido #${pedidoId} en Supabase: ${res.error?.message || 'Error desconocido'}`
+      );
+    }
   };
 
   const [pedidoDetalleModal, setPedidoDetalleModal] = useState<any>(null);
@@ -1692,20 +1706,25 @@ function AdminDashboard() {
       estado: 'Por confirmar cambios'
     };
 
-    const actualizados = pedidos.map((p: any) => String(p.id) === String(pedidoActualizado.id) ? pedidoActualizado : p);
+    actualizacionLocalRecienteRef.current.set(String(pedidoActualizado.id), {
+      estado: 'Por confirmar cambios',
+      ts: Date.now()
+    });
+
+    const actualizados = pedidosRef.current.map((p: any) =>
+      String(p.id) === String(pedidoActualizado.id) ? pedidoActualizado : p
+    );
     setPedidos(actualizados);
     pedidosRef.current = actualizados;
     guardarEnLocalSeguro('ag47_pedidos_admin', actualizados);
 
-    try {
-      await supabase
-        .from('pedidos')
-        .update({
-          estado: pedidoActualizado.estado,
-          items: pedidoActualizado.items
-        })
-        .eq('id', pedidoActualizado.id);
-    } catch (e) {}
+    const res = await persistirPedidoEnSupabase(pedidoActualizado, true);
+    if (!res.ok) {
+      alert(
+        `No se pudo guardar en Supabase: ${res.error?.message || 'Error desconocido'}`
+      );
+      return;
+    }
 
     const lineasItems = (pedidoActualizado.items || []).map((it: any) => {
       const disp = it.cantidadDisponible !== undefined ? Number(it.cantidadDisponible) : Number(it.cantidadSolicitada || 0);
@@ -2251,7 +2270,7 @@ function AdminDashboard() {
       {/* ÁREA PRINCIPAL */}
       <main className="flex-1 overflow-y-auto p-8">
 
-        {/* BANNER GLOBAL DE NOTIFICACIÓN CUANDO HAY PEDIDOS POR REVISAR O APROBADOS POR CLIENTE */}
+        {/* BANNER GLOBAL DE NOTIFICACIÓN */}
         {(cantidadPedidosPorRevisar > 0 || alertaNuevoPedido) && seccion !== 'pedidos' && (
           <div className="mb-6 bg-amber-500/15 border-2 border-amber-500 text-amber-200 p-4 rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs shadow-lg">
             <div className="flex items-center space-x-3">
@@ -2283,7 +2302,7 @@ function AdminDashboard() {
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
               <div>
                 <h2 className="text-xl font-bold font-serif text-amber-400">Gestión de Pedidos & Revisiones</h2>
-                <p className="text-xs text-slate-400">Verifica disponibilidad → envía a aprobación del cliente → al aprobar el cliente se da de baja el inventario en automático → pasa a Empacando y Preparándose para enviar.</p>
+                <p className="text-xs text-slate-400">Verifica disponibilidad → envía a aprobación del cliente → continúa a Aprobado (baja inventario) → Empacando → Preparándose para enviar → Enviado.</p>
               </div>
 
               <div className="flex items-center gap-2">
@@ -2411,13 +2430,13 @@ function AdminDashboard() {
                           🔍 Revisar
                         </button>
 
-                        {ped.estado === 'Por confirmar cambios' && !ped.inventarioDescontado && (
+                        {ped.estado === 'Por confirmar cambios' && (
                           <button
                             type="button"
-                            onClick={() => aprobarPedidoYDarBajaInventario(ped.id)}
+                            onClick={() => cambiarEstadoPedidoDirecto(ped.id, 'Aprobado')}
                             className="bg-emerald-600 hover:bg-emerald-500 text-white font-black px-3 py-1.5 rounded text-xs shadow transition"
                           >
-                            ✅ Cliente aprobó → Dar baja y aprobar
+                            ✅ Continuar → Aprobar
                           </button>
                         )}
 
@@ -2427,7 +2446,7 @@ function AdminDashboard() {
                             onClick={() => cambiarEstadoPedidoDirecto(ped.id, 'Empacando')}
                             className="bg-blue-600 hover:bg-blue-500 text-white font-bold px-3 py-1.5 rounded text-xs transition"
                           >
-                            📦 Pasar a Empacando
+                            📦 Continuar → Empacando
                           </button>
                         )}
 
@@ -2437,7 +2456,17 @@ function AdminDashboard() {
                             onClick={() => cambiarEstadoPedidoDirecto(ped.id, 'Preparándose para enviar')}
                             className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-3 py-1.5 rounded text-xs transition"
                           >
-                            🚚 Preparándose para enviar
+                            🚚 Continuar → Preparándose para enviar
+                          </button>
+                        )}
+
+                        {ped.estado === 'Preparándose para enviar' && (
+                          <button
+                            type="button"
+                            onClick={() => cambiarEstadoPedidoDirecto(ped.id, 'Enviado')}
+                            className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-3 py-1.5 rounded text-xs transition"
+                          >
+                            ✅ Continuar → Enviado
                           </button>
                         )}
                       </div>
